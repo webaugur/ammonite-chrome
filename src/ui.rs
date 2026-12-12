@@ -24,6 +24,9 @@ pub struct State {
     /// Bundled assets from a loaded .theme pack, preserved on export.
     assets: RefCell<Vec<(String, Vec<u8>)>>,
     asset_note: RefCell<Option<gtk::Label>>,
+    /// Click-to-inspect registry: target key -> (page name, settings widget).
+    jumps: RefCell<std::collections::HashMap<String, (String, gtk::Widget)>>,
+    stack: RefCell<Option<gtk::Stack>>,
 }
 type S = Rc<State>;
 
@@ -119,6 +122,7 @@ fn color_row(st: &S, key: &'static str) -> adw::ActionRow {
     reset.add_css_class("flat");
     reset.set_valign(gtk::Align::Center);
     reset.set_tooltip_text(Some("Reset (inherit from Libadwaita)"));
+    st.reg(&format!("color:{key}"), "colors", &row);
     row.add_prefix(&check);
     row.add_suffix(&value);
     row.add_suffix(&button);
@@ -337,28 +341,42 @@ fn opt_bool_row(st: &S, title: &str, subtitle: &str, dflt: bool, get: GetB, set:
 fn chrome_page(st: &S) -> gtk::Widget {
     let page = adw::PreferencesPage::new();
     let g = group("Corners", "Tick a row to override; unticked rows keep Libadwaita's stock geometry.");
-    g.add(&opt_u32_row(st, "Window corner radius", "--window-radius (px)", 0.0, 24.0, 12,
-        |c| c.geometry.window_radius, |c, v| c.geometry.window_radius = v));
-    g.add(&opt_u32_row(st, "Control, button and card radius", "buttons, entries, dropdowns, cards, boxed lists (px)", 0.0, 16.0, 8,
-        |c| c.geometry.control_radius, |c, v| c.geometry.control_radius = v));
+    let jr = opt_u32_row(st, "Window corner radius", "--window-radius (px)", 0.0, 24.0, 12,
+        |c| c.geometry.window_radius, |c, v| c.geometry.window_radius = v);
+        st.reg("chrome:window_radius", "chrome", &jr);
+        g.add(&jr);
+    let jr = opt_u32_row(st, "Control, button and card radius", "buttons, entries, dropdowns, cards, boxed lists (px)", 0.0, 16.0, 8,
+        |c| c.geometry.control_radius, |c, v| c.geometry.control_radius = v);
+        st.reg("chrome:control_radius", "chrome", &jr);
+        g.add(&jr);
     page.add(&g);
     let g = group("Headerbar", "");
-    g.add(&opt_u32_row(st, "Headerbar height", "28 px = compact, 47 px = stock", 28.0, 52.0, 47,
-        |c| c.geometry.headerbar_height, |c, v| c.geometry.headerbar_height = v));
+    let jr = opt_u32_row(st, "Headerbar height", "28 px = compact, 47 px = stock", 28.0, 52.0, 47,
+        |c| c.geometry.headerbar_height, |c, v| c.geometry.headerbar_height = v);
+        st.reg("chrome:headerbar_height", "chrome", &jr);
+        g.add(&jr);
     page.add(&g);
     let g = group("Sidebar", "");
-    g.add(&opt_u32_row(st, "Sidebar minimum width", "split-view sidebar pane (px)", 120.0, 360.0, 220,
-        |c| c.geometry.sidebar_width, |c, v| c.geometry.sidebar_width = v));
-    g.add(&opt_bool_row(st, "Sidebar border", "Off = hide the sidebar divider line", true,
-        |c| c.geometry.sidebar_border, |c, v| c.geometry.sidebar_border = v));
+    let jr = opt_u32_row(st, "Sidebar minimum width", "split-view sidebar pane (px)", 120.0, 360.0, 220,
+        |c| c.geometry.sidebar_width, |c, v| c.geometry.sidebar_width = v);
+        st.reg("chrome:sidebar_width", "chrome", &jr);
+        g.add(&jr);
+    let jr = opt_bool_row(st, "Sidebar border", "Off = hide the sidebar divider line", true,
+        |c| c.geometry.sidebar_border, |c, v| c.geometry.sidebar_border = v);
+        st.reg("chrome:sidebar_border", "chrome", &jr);
+        g.add(&jr);
     page.add(&g);
     let g = group("Scrollbars", "");
-    g.add(&opt_u32_row(st, "Scrollbar slider width", "px", 4.0, 16.0, 8,
-        |c| c.geometry.scrollbar_width, |c, v| c.geometry.scrollbar_width = v));
+    let jr = opt_u32_row(st, "Scrollbar slider width", "px", 4.0, 16.0, 8,
+        |c| c.geometry.scrollbar_width, |c, v| c.geometry.scrollbar_width = v);
+        st.reg("chrome:scrollbar_width", "chrome", &jr);
+        g.add(&jr);
     page.add(&g);
     let g = group("Surfaces", "");
-    g.add(&opt_bool_row(st, "Flat buttons and cards", "On = flat, Off = subtle 1px borders (classic look)", true,
-        |c| c.geometry.flat_style, |c, v| c.geometry.flat_style = v));
+    let jr = opt_bool_row(st, "Flat buttons and cards", "On = flat, Off = subtle 1px borders (classic look)", true,
+        |c| c.geometry.flat_style, |c, v| c.geometry.flat_style = v);
+        st.reg("chrome:flat_style", "chrome", &jr);
+        g.add(&jr);
     page.add(&g);
     page.upcast()
 }
@@ -554,6 +572,7 @@ fn gnome_page(st: &S) -> gtk::Widget {
         let entry = entry.clone();
         st.on_load(move |c| entry.set_text(c.gnome.button_layout.as_deref().unwrap_or("")));
     }
+    st.reg("gnome:button_layout", "gnome", &combo);
     g.add(&combo);
     g.add(&entry);
     page.add(&g);
@@ -979,7 +998,7 @@ fn section(title: &str) -> gtk::Label {
     l
 }
 
-fn build_preview() -> gtk::Widget {
+fn build_preview(st: &S) -> gtk::Widget {
     let outer = gtk::Box::new(gtk::Orientation::Vertical, 6);
     outer.set_margin_top(12);
     outer.set_margin_bottom(12);
@@ -988,7 +1007,7 @@ fn build_preview() -> gtk::Widget {
     let heading = gtk::Label::new(Some("Live Preview"));
     heading.add_css_class("title-4");
     heading.set_xalign(0.0);
-    let note = gtk::Label::new(Some("Styled by an in-app CSS provider only. Nothing is written until Apply."));
+    let note = gtk::Label::new(Some("Click any element to jump to its setting. Nothing is written until Apply."));
     note.add_css_class("dim-label");
     note.add_css_class("caption");
     note.set_xalign(0.0);
@@ -1019,13 +1038,32 @@ fn build_preview() -> gtk::Widget {
     menu.add_css_class("flat");
     hb.append(&search);
     hb.append(&menu);
+    let mut wincontrols: Vec<gtk::Button> = vec![];
     for icon in ["window-minimize-symbolic", "window-maximize-symbolic", "window-close-symbolic"] {
         let b = icon_button(icon);
         b.add_css_class("circular");
         b.add_css_class("ac-wincontrol");
         b.set_valign(gtk::Align::Center);
         hb.append(&b);
+        wincontrols.push(b);
     }
+    for c in crumbs.iter().chain([&search.clone().upcast::<gtk::Widget>(), &menu.clone().upcast::<gtk::Widget>()]) {
+        inspect_button(st, c.downcast_ref::<gtk::Button>().unwrap(), "headerbar", "Click to edit Headerbar colors");
+    }
+    for c in hb.first_child().into_iter().flat_map(|nav| {
+        let mut v = vec![];
+        let mut x = nav.first_child();
+        while let Some(w) = x { v.push(w.clone()); x = w.next_sibling(); }
+        v
+    }) {
+        if let Some(b) = c.downcast_ref::<gtk::Button>() {
+            inspect_button(st, b, "headerbar", "Click to edit Headerbar colors");
+        }
+    }
+    for b in &wincontrols {
+        inspect_button(st, b, "window-controls", "Click to edit the window button layout");
+    }
+    inspect(st, &hb, "headerbar", "Click to edit Headerbar colors");
     root.append(&hb);
 
     // body
@@ -1054,6 +1092,7 @@ fn build_preview() -> gtk::Widget {
     }
     list.select_row(list.row_at_index(0).as_ref());
     side.append(&list);
+    inspect(st, &side, "sidebar", "Click to edit Sidebar colors");
     body.append(&side);
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -1097,6 +1136,7 @@ fn build_preview() -> gtk::Widget {
         l.set_margin_bottom(8);
         l.set_ellipsize(pango::EllipsizeMode::End);
         card.append(&l);
+        inspect(st, &card, "card", "Click to edit Card colors");
         flow.insert(&card, -1);
     }
     content.append(&section("Folders and files"));
@@ -1116,6 +1156,11 @@ fn build_preview() -> gtk::Widget {
     for b in [&open, &del, &cancel, &flat, &pillb] {
         buttons.append(b);
     }
+    inspect_button(st, &open, "accent", "Click to edit Accent colors");
+    inspect_button(st, &del, "destructive", "Click to edit Destructive colors");
+    for b in [&cancel, &flat, &pillb] {
+        inspect_button(st, b, "button", "Click to edit button shape (control radius)");
+    }
     content.append(&buttons);
 
     content.append(&section("Status"));
@@ -1125,6 +1170,17 @@ fn build_preview() -> gtk::Widget {
     pills.append(&pill("Warning", "ac-warning"));
     pills.append(&pill("Error", "ac-error"));
     pills.append(&pill("Destructive", "ac-destructive"));
+    for (i, (el, tip)) in [
+        ("accent", "Click to edit Accent colors"),
+        ("success", "Click to edit Success colors"),
+        ("warning", "Click to edit Warning colors"),
+        ("error", "Click to edit Error colors"),
+        ("destructive", "Click to edit Destructive colors"),
+    ].iter().enumerate() {
+        if let Some(w) = pills.observe_children().item(i as u32).and_downcast::<gtk::Widget>() {
+            inspect(st, &w, el, tip);
+        }
+    }
     content.append(&pills);
     let texts = gtk::Box::new(gtk::Orientation::Horizontal, 14);
     for (t, c) in [("accent text", "accent"), ("success text", "success"), ("warning text", "warning"), ("error text", "error")] {
@@ -1132,12 +1188,25 @@ fn build_preview() -> gtk::Widget {
         l.add_css_class(c);
         texts.append(&l);
     }
+    for (i, (el, tip)) in [
+        ("accent", "Click to edit Accent colors"),
+        ("success", "Click to edit Success colors"),
+        ("warning", "Click to edit Warning colors"),
+        ("error", "Click to edit Error colors"),
+    ].iter().enumerate() {
+        if let Some(w) = texts.observe_children().item(i as u32).and_downcast::<gtk::Widget>() {
+            inspect(st, &w, el, tip);
+        }
+    }
     content.append(&texts);
 
-    content.append(&section("Inputs"));
     let se = gtk::SearchEntry::new();
     se.set_placeholder_text(Some("Search files"));
     content.append(&se);
+    inspect_capture(st, &se, "inputs", "Click to edit View colors");
+    let inputs_heading = section("Inputs");
+    inspect(st, &inputs_heading, "inputs", "Click to edit View colors");
+    content.append(&inputs_heading);
     let inputs = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     let sw = gtk::Switch::new();
     sw.set_active(true);
@@ -1150,6 +1219,7 @@ fn build_preview() -> gtk::Widget {
     inputs.append(&sw);
     inputs.append(&sc);
     inputs.append(&cb);
+    inspect(st, &inputs, "inputs", "Click to edit View colors");
     content.append(&inputs);
 
     content.append(&section("Dialog and popover"));
@@ -1179,6 +1249,21 @@ fn build_preview() -> gtk::Widget {
         b.add_css_class("flat");
         pop.append(&b);
     }
+    for b in [&c2, &rn] {
+        inspect_button(st, b, "dialog", "Click to edit Dialog colors");
+    }
+    {
+        let mut x = pop.first_child();
+        while let Some(w) = x {
+            if let Some(b) = w.downcast_ref::<gtk::Button>() {
+                inspect_button(st, b, "popover", "Click to edit Popover colors");
+            }
+            x = w.next_sibling();
+        }
+    }
+    inspect_capture(st, &de, "dialog", "Click to edit Dialog colors");
+    inspect(st, &dlg, "dialog", "Click to edit Dialog colors");
+    inspect(st, &pop, "popover", "Click to edit Popover colors");
     dp.append(&dlg);
     dp.append(&pop);
     content.append(&dp);
@@ -1190,6 +1275,7 @@ fn build_preview() -> gtk::Widget {
     for i in 1..=12 {
         lb.append(&prow(&format!("Recent file {i}"), "Modified today"));
     }
+    inspect(st, &lb, "list", "Click to edit the scrollbar slider width");
     content.append(&lb);
 
     let scroller = gtk::ScrolledWindow::new();
@@ -1200,12 +1286,16 @@ fn build_preview() -> gtk::Widget {
     scroller.set_hexpand(true);
     scroller.set_vexpand(true);
     scroller.add_css_class("ac-content");
+    inspect(st, &scroller.vscrollbar(), "scrollbar", "Click to edit the scrollbar slider width");
+    inspect(st, &content, "window", "Click to edit Window colors");
     body.append(&scroller);
     root.append(&body);
     let status = gtk::Label::new(Some("6 items, 1.2 TB free"));
     status.add_css_class("ac-statusbar");
     status.set_xalign(0.0);
+    inspect(st, &status, "window", "Click to edit Window colors");
     root.append(&status);
+    inspect(st, &root, "window", "Click to edit Window colors");
     outer.append(&root);
     outer.upcast()
 }
@@ -1282,6 +1372,8 @@ pub fn build(app: &adw::Application, opts: &Options) {
         window: RefCell::new(None),
         assets: RefCell::new(vec![]),
         asset_note: RefCell::new(None),
+        jumps: RefCell::new(std::collections::HashMap::new()),
+        stack: RefCell::new(None),
     });
     let window = adw::ApplicationWindow::builder()
         .application(app)
@@ -1319,10 +1411,11 @@ pub fn build(app: &adw::Application, opts: &Options) {
     stack.child_by_name("generated").unwrap().set_tooltip_text(Some("Generated CSS"));
     stack.child_by_name("legacy").unwrap().set_tooltip_text(Some("Legacy (GTK3 and older)"));
     let editor = stack.clone();
+    *st.stack.borrow_mut() = Some(stack.clone());
 
     let pane = gtk::Paned::new(gtk::Orientation::Horizontal);
     pane.set_start_child(Some(&editor));
-    pane.set_end_child(Some(&build_preview()));
+    pane.set_end_child(Some(&build_preview(&st)));
     pane.set_position(720);
     pane.set_resize_start_child(true);
     pane.set_resize_end_child(true);
@@ -1380,6 +1473,16 @@ pub fn build(app: &adw::Application, opts: &Options) {
         gtk::style_context_add_provider_for_display(&d, &tabs_css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
     }
 
+    let jump_css = gtk::CssProvider::new();
+    jump_css.load_from_string(
+        ".jump-highlight { outline: 2px solid var(--accent-bg-color); outline-offset: -2px; border-radius: 9px; \
+         background-image: linear-gradient(alpha(var(--accent-color), 0.22), alpha(var(--accent-color), 0.22)); \
+         transition: all 250ms ease-out; }",
+    );
+    if let Some(d) = gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(&d, &jump_css, gtk::STYLE_PROVIDER_PRIORITY_USER + 2);
+    }
+
     let tv = adw::ToolbarView::new();
     tv.add_top_bar(&header);
     tv.add_top_bar(&tabs_bar);
@@ -1432,3 +1535,127 @@ mod page_tests {
         assert_eq!(resolve_page("nope"), None);
     }
 }
+
+// ---------- Click-to-inspect: jump from the Live Preview to the matching setting ----------
+
+/// Preview element -> setting target key.
+pub const JUMP_MAP: &[(&str, &str)] = &[
+    ("window-controls", "gnome:button_layout"),
+    ("headerbar", "color:headerbar_bg_color"),
+    ("sidebar", "color:sidebar_bg_color"),
+    ("card", "color:card_bg_color"),
+    ("thumbnail", "color:thumbnail_bg_color"),
+    ("accent", "color:accent_bg_color"),
+    ("destructive", "color:destructive_bg_color"),
+    ("success", "color:success_bg_color"),
+    ("warning", "color:warning_bg_color"),
+    ("error", "color:error_bg_color"),
+    ("button", "chrome:control_radius"),
+    ("inputs", "color:view_bg_color"),
+    ("dialog", "color:dialog_bg_color"),
+    ("popover", "color:popover_bg_color"),
+    ("list", "chrome:scrollbar_width"),
+    ("scrollbar", "chrome:scrollbar_width"),
+    ("window", "color:window_bg_color"),
+];
+
+pub fn jump_target(element: &str) -> Option<&'static str> {
+    JUMP_MAP.iter().find(|(e, _)| *e == element).map(|(_, t)| *t)
+}
+
+impl State {
+    fn reg(&self, key: &str, page: &str, w: &impl IsA<gtk::Widget>) {
+        self.jumps.borrow_mut().insert(key.to_string(), (page.to_string(), w.clone().upcast()));
+    }
+
+    /// Switch to the target's tab, scroll it into view and flash a highlight.
+    fn jump(&self, key: &str) {
+        let Some((page, widget)) = self.jumps.borrow().get(key).cloned() else {
+            eprintln!("ammonite-chrome: no setting registered for {key}");
+            return;
+        };
+        if let Some(stack) = self.stack.borrow().as_ref() {
+            stack.set_visible_child_name(&page);
+        }
+        glib::idle_add_local_once(move || {
+            let mut anc = widget.parent();
+            while let Some(a) = anc {
+                if let Some(sw) = a.downcast_ref::<gtk::ScrolledWindow>() {
+                    if let Some(child) = sw.child() {
+                        if let Some(b) = widget.compute_bounds(&child) {
+                            let adj = sw.vadjustment();
+                            let center = b.y() as f64 + b.height() as f64 / 2.0;
+                            let v = (center - adj.page_size() / 2.0).clamp(adj.lower(), (adj.upper() - adj.page_size()).max(adj.lower()));
+                            adj.set_value(v);
+                        }
+                    }
+                    break;
+                }
+                anc = a.parent();
+            }
+            widget.add_css_class("jump-highlight");
+            let w2 = widget.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(1200), move || {
+                w2.remove_css_class("jump-highlight");
+            });
+        });
+    }
+}
+
+/// Make a preview widget clickable: pointer cursor, tooltip, and a click that jumps to the
+/// setting for the given preview element. The click is claimed so the outer window fallback
+/// does not also fire.
+fn inspect(st: &S, w: &impl IsA<gtk::Widget>, element: &str, tip: &str) {
+    let Some(key) = jump_target(element) else { return };
+    let w = w.as_ref();
+    w.set_cursor_from_name(Some("pointer"));
+    w.set_tooltip_text(Some(tip));
+    let g = gtk::GestureClick::new();
+    g.set_button(gdk::BUTTON_PRIMARY);
+    let st = st.clone();
+    g.connect_released(move |g, _n, _x, _y| {
+        g.set_state(gtk::EventSequenceState::Claimed);
+        st.jump(key);
+    });
+    w.add_controller(g);
+}
+
+/// Same for mock GtkButtons (they consume clicks themselves, so use their clicked signal).
+/// Capture-phase variant for editable entries, which consume clicks before bubble-phase gestures.
+fn inspect_capture(st: &S, w: &impl IsA<gtk::Widget>, element: &str, tip: &str) {
+    let Some(key) = jump_target(element) else { return };
+    let w = w.as_ref();
+    w.set_tooltip_text(Some(tip));
+    let g = gtk::GestureClick::new();
+    g.set_button(gdk::BUTTON_PRIMARY);
+    g.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let st = st.clone();
+    // Entries keep the release, so jump on press.
+    g.connect_pressed(move |_, _n, _x, _y| st.jump(key));
+    w.add_controller(g);
+}
+
+fn inspect_button(st: &S, b: &gtk::Button, element: &str, tip: &str) {
+    let Some(key) = jump_target(element) else { return };
+    b.set_tooltip_text(Some(tip));
+    b.set_cursor_from_name(Some("pointer"));
+    let st = st.clone();
+    b.connect_clicked(move |_| st.jump(key));
+}
+
+#[cfg(test)]
+mod jump_tests {
+    use super::jump_target;
+    #[test]
+    fn preview_elements_map_to_settings() {
+        assert_eq!(jump_target("window-controls"), Some("gnome:button_layout"));
+        assert_eq!(jump_target("headerbar"), Some("color:headerbar_bg_color"));
+        assert_eq!(jump_target("sidebar"), Some("color:sidebar_bg_color"));
+        assert_eq!(jump_target("card"), Some("color:card_bg_color"));
+        assert_eq!(jump_target("button"), Some("chrome:control_radius"));
+        assert_eq!(jump_target("scrollbar"), Some("chrome:scrollbar_width"));
+        assert_eq!(jump_target("window"), Some("color:window_bg_color"));
+        assert_eq!(jump_target("nope"), None);
+    }
+}
+
