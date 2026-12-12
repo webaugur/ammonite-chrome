@@ -9,6 +9,8 @@ use std::rc::Rc;
 pub struct Options {
     pub preset: Option<String>,
     pub page: Option<String>,
+    /// .theme pack (or legacy JSON preset) to open with
+    pub load: Option<std::path::PathBuf>,
 }
 
 pub struct State {
@@ -19,6 +21,9 @@ pub struct State {
     provider: gtk::CssProvider,
     toasts: adw::ToastOverlay,
     window: RefCell<Option<adw::ApplicationWindow>>,
+    /// Bundled assets from a loaded .theme pack, preserved on export.
+    assets: RefCell<Vec<(String, Vec<u8>)>>,
+    asset_note: RefCell<Option<gtk::Label>>,
 }
 type S = Rc<State>;
 
@@ -620,13 +625,27 @@ fn gnome_page(st: &S) -> gtk::Widget {
 
 // ---------- Presets ----------
 
-fn file_filter() -> gio::ListStore {
+fn file_filter(name: &str, patterns: &[&str]) -> gio::ListStore {
     let f = gtk::FileFilter::new();
-    f.set_name(Some("Theme JSON"));
-    f.add_pattern("*.json");
+    f.set_name(Some(name));
+    for p in patterns {
+        f.add_pattern(p);
+    }
     let store = gio::ListStore::new::<gtk::FileFilter>();
     store.append(&f);
     store
+}
+
+impl State {
+    fn update_asset_note(&self) {
+        if let Some(l) = self.asset_note.borrow().as_ref() {
+            let n = self.assets.borrow().iter().filter(|(p, _)| p.starts_with("assets/")).count();
+            l.set_visible(n > 0);
+            l.set_text(&format!(
+                "This theme includes {n} bundled asset(s) (wallpapers, icons, sounds, ...). They are kept when you export it again; installing them is not supported yet."
+            ));
+        }
+    }
 }
 
 fn presets_page(st: &S) -> gtk::Widget {
@@ -683,7 +702,7 @@ fn presets_page(st: &S) -> gtk::Widget {
     refresh();
     page.add(&user);
 
-    let g = group("Save, Import and Export", "");
+    let g = group("Save, Load and Export", "");
     let name = adw::EntryRow::builder().title("Preset name").use_markup(false).build();
     let save = gtk::Button::with_label("Save Preset");
     save.set_valign(gtk::Align::Center);
@@ -711,28 +730,47 @@ fn presets_page(st: &S) -> gtk::Widget {
     }
     g.add(&name);
 
-    let import = gtk::Button::with_label("Import JSON");
-    import.set_valign(gtk::Align::Center);
-    let export = gtk::Button::with_label("Export JSON");
+    let load = gtk::Button::with_label("Load .theme...");
+    load.set_valign(gtk::Align::Center);
+    let export = gtk::Button::with_label("Export .theme...");
     export.set_valign(gtk::Align::Center);
-    let r = prow("Import or export a theme file", "Theme JSON (same format as saved presets)");
-    r.add_suffix(&import);
+    export.add_css_class("suggested-action");
+    let r = prow(
+        "Theme packs",
+        "A .theme file is a ZIP pack with every setting (and optional bundled assets). Plain JSON presets also load. Nothing is written until Apply.",
+    );
+    r.add_suffix(&load);
     r.add_suffix(&export);
     {
         let st = st.clone();
-        import.connect_clicked(move |_| {
+        load.connect_clicked(move |_| {
             let st = st.clone();
             glib::spawn_future_local(async move {
-                let d = gtk::FileDialog::builder().title("Import Theme JSON").filters(&file_filter()).build();
+                let d = gtk::FileDialog::builder()
+                    .title("Load .theme")
+                    .filters(&file_filter("Theme packs (*.theme, *.json)", &["*.theme", "*.json"]))
+                    .build();
                 let Ok(file) = d.open_future(st.window().as_ref()).await else { return };
                 let Some(path) = file.path() else { return };
-                match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| ThemeConfig::from_json(&s)) {
-                    Ok(c) => {
-                        let merged = c.merged_onto(&st.cfg.borrow());
-                        st.load(merged);
-                        st.toast(&format!("Imported {}", path.display()));
+                match crate::pack::load(&path) {
+                    Ok(p) => {
+                        let n = p.asset_count();
+                        let mut cfg = if p.legacy_json { p.theme.merged_onto(&st.cfg.borrow()) } else { p.theme };
+                        if cfg.name.is_empty() || cfg.name == "Custom" {
+                            if let Some(stem) = path.file_stem() {
+                                cfg.name = stem.to_string_lossy().to_string();
+                            }
+                        }
+                        *st.assets.borrow_mut() = p.assets;
+                        st.load(cfg);
+                        st.update_asset_note();
+                        st.toast(&format!(
+                            "Loaded {}{}",
+                            path.display(),
+                            if n > 0 { format!(" ({n} bundled asset(s) kept)") } else { String::new() }
+                        ));
                     }
-                    Err(e) => st.toast(&format!("Import failed: {e}")),
+                    Err(e) => st.toast(&format!("Load failed: {e}")),
                 }
             });
         });
@@ -744,13 +782,17 @@ fn presets_page(st: &S) -> gtk::Widget {
             glib::spawn_future_local(async move {
                 let cfg = st.cfg.borrow().clone();
                 let d = gtk::FileDialog::builder()
-                    .title("Export Theme JSON")
-                    .initial_name(apply::preset_file_name(&cfg.name))
-                    .filters(&file_filter())
+                    .title("Export .theme")
+                    .initial_name(crate::pack::theme_file_name(&cfg.name))
+                    .filters(&file_filter("Theme pack (*.theme)", &["*.theme"]))
                     .build();
                 let Ok(file) = d.save_future(st.window().as_ref()).await else { return };
-                let Some(path) = file.path() else { return };
-                match std::fs::write(&path, cfg.to_json()) {
+                let Some(mut path) = file.path() else { return };
+                if path.extension().is_none() {
+                    path.set_extension("theme");
+                }
+                let pack = crate::pack::ThemePack { theme: cfg, assets: st.assets.borrow().clone(), legacy_json: false };
+                match crate::pack::save(&path, &pack) {
                     Ok(()) => st.toast(&format!("Exported {}", path.display())),
                     Err(e) => st.toast(&format!("Export failed: {e}")),
                 }
@@ -758,6 +800,14 @@ fn presets_page(st: &S) -> gtk::Widget {
         });
     }
     g.add(&r);
+    let note = gtk::Label::new(None);
+    note.set_wrap(true);
+    note.set_xalign(0.0);
+    note.add_css_class("dim-label");
+    note.set_visible(false);
+    g.add(&note);
+    *st.asset_note.borrow_mut() = Some(note);
+    st.update_asset_note();
     page.add(&g);
     page.upcast()
 }
@@ -1197,6 +1247,24 @@ pub fn build(app: &adw::Application, opts: &Options) {
     let paths = apply::Paths::from_env();
     let mut cfg = apply::load_current(&paths).unwrap_or_default();
     gsettings::read_current(&mut cfg);
+    let mut loaded_assets: Vec<(String, Vec<u8>)> = vec![];
+    let mut load_msg: Option<String> = None;
+    if let Some(path) = &opts.load {
+        match crate::pack::load(path) {
+            Ok(p) => {
+                let n = p.asset_count();
+                load_msg = Some(format!(
+                    "Loaded {} {}{}",
+                    path.display(),
+                    if p.legacy_json { "(legacy JSON preset)" } else { "(.theme pack)" },
+                    if n > 0 { format!(" with {n} bundled asset(s)") } else { String::new() }
+                ));
+                loaded_assets = p.assets;
+                cfg = if p.legacy_json { p.theme.merged_onto(&cfg) } else { p.theme };
+            }
+            Err(e) => load_msg = Some(format!("Could not load theme: {e}")),
+        }
+    }
     if let Some(name) = &opts.preset {
         match presets::find(name) {
             Some(p) => cfg = p.merged_onto(&cfg),
@@ -1212,6 +1280,8 @@ pub fn build(app: &adw::Application, opts: &Options) {
         provider,
         toasts: toasts.clone(),
         window: RefCell::new(None),
+        assets: RefCell::new(vec![]),
+        asset_note: RefCell::new(None),
     });
     let window = adw::ApplicationWindow::builder()
         .application(app)
@@ -1237,24 +1307,25 @@ pub fn build(app: &adw::Application, opts: &Options) {
     stack.set_transition_type(gtk::StackTransitionType::Crossfade);
     stack.set_hexpand(true);
     stack.add_titled(&colors_page(&st), Some("colors"), "Colors");
-    stack.add_titled(&chrome_page(&st), Some("chrome"), "Chrome and Geometry");
-    stack.add_titled(&gnome_page(&st), Some("gnome"), "GNOME 50 Appearance");
+    stack.add_titled(&chrome_page(&st), Some("chrome"), "Chrome");
+    stack.add_titled(&gnome_page(&st), Some("gnome"), "GNOME");
     stack.add_titled(&presets_page(&st), Some("presets"), "Presets");
-    stack.add_titled(&custom_css_page(&st), Some("custom"), "Custom CSS");
-    stack.add_titled(&generated_page(&st), Some("generated"), "Generated CSS");
-    stack.add_titled(&legacy_page(&st), Some("legacy"), "Legacy (GTK3)");
-    let sidebar = gtk::StackSidebar::new();
-    sidebar.set_stack(&stack);
-    sidebar.set_width_request(190);
-    let editor = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    editor.append(&sidebar);
-    editor.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-    editor.append(&stack);
+    stack.add_titled(&custom_css_page(&st), Some("custom"), "CSS");
+    stack.add_titled(&generated_page(&st), Some("generated"), "Output");
+    stack.add_titled(&legacy_page(&st), Some("legacy"), "Legacy");
+    stack.child_by_name("chrome").unwrap().set_tooltip_text(Some("Chrome and Geometry"));
+    stack.child_by_name("gnome").unwrap().set_tooltip_text(Some("GNOME 50 Appearance"));
+    stack.child_by_name("custom").unwrap().set_tooltip_text(Some("Custom CSS"));
+    stack.child_by_name("generated").unwrap().set_tooltip_text(Some("Generated CSS"));
+    stack.child_by_name("legacy").unwrap().set_tooltip_text(Some("Legacy (GTK3 and older)"));
+    let editor = stack.clone();
 
     let pane = gtk::Paned::new(gtk::Orientation::Horizontal);
     pane.set_start_child(Some(&editor));
     pane.set_end_child(Some(&build_preview()));
-    pane.set_position(820);
+    pane.set_position(720);
+    pane.set_resize_start_child(true);
+    pane.set_resize_end_child(true);
     pane.set_shrink_start_child(false);
     pane.set_shrink_end_child(false);
     toasts.set_child(Some(&pane));
@@ -1287,16 +1358,77 @@ pub fn build(app: &adw::Application, opts: &Options) {
     header.pack_end(&apply_btn);
     header.pack_start(&reset_btn);
 
+    // Horizontal page tabs directly under the headerbar, full width above the editor + preview split.
+    let switcher = gtk::StackSwitcher::new();
+    switcher.set_stack(Some(&stack));
+    switcher.set_halign(gtk::Align::Center);
+    switcher.add_css_class("ac-tabs");
+    let tabs = gtk::ScrolledWindow::new();
+    tabs.set_child(Some(&switcher));
+    tabs.set_hscrollbar_policy(gtk::PolicyType::Automatic);
+    tabs.set_vscrollbar_policy(gtk::PolicyType::Never);
+    tabs.set_propagate_natural_height(true);
+    tabs.set_propagate_natural_width(false);
+    tabs.add_css_class("toolbar");
+    let tabs_bar = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    tabs_bar.add_css_class("ac-tabsbar");
+    tabs_bar.append(&tabs);
+    tabs_bar.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let tabs_css = gtk::CssProvider::new();
+    tabs_css.load_from_string(".ac-tabsbar { background-color: var(--headerbar-bg-color); } .ac-tabs { padding: 4px 8px; } .ac-tabs > button { padding-left: 14px; padding-right: 14px; }");
+    if let Some(d) = gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(&d, &tabs_css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+
     let tv = adw::ToolbarView::new();
     tv.add_top_bar(&header);
+    tv.add_top_bar(&tabs_bar);
     tv.set_content(Some(&toasts));
     window.set_content(Some(&tv));
     if let Some(p) = &opts.page {
-        if stack.child_by_name(p).is_some() {
-            stack.set_visible_child_name(p);
+        if let Some(name) = resolve_page(p) {
+            stack.set_visible_child_name(name);
+        } else {
+            eprintln!("ammonite-chrome: unknown page '{p}'");
         }
     }
+    *st.assets.borrow_mut() = loaded_assets;
     st.load(cfg);
+    if let Some(m) = load_msg {
+        st.toast(&m);
+    }
     window.present();
 }
 
+
+/// Map a --page value (short tab name or original page name) to the stack page name.
+pub fn resolve_page(name: &str) -> Option<&'static str> {
+    let n: String = name.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    Some(match n.as_str() {
+        "colors" | "colour" | "colours" => "colors",
+        "chrome" | "chromeandgeometry" | "geometry" => "chrome",
+        "gnome" | "gnome50" | "gnome50appearance" | "appearance" => "gnome",
+        "presets" | "preset" => "presets",
+        "css" | "custom" | "customcss" => "custom",
+        "output" | "generated" | "generatedcss" => "generated",
+        "legacy" | "legacygtk3" | "gtk3" => "legacy",
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::resolve_page;
+    #[test]
+    fn page_aliases() {
+        assert_eq!(resolve_page("Chrome and Geometry"), Some("chrome"));
+        assert_eq!(resolve_page("GNOME 50 Appearance"), Some("gnome"));
+        assert_eq!(resolve_page("custom"), Some("custom"));
+        assert_eq!(resolve_page("CSS"), Some("custom"));
+        assert_eq!(resolve_page("Output"), Some("generated"));
+        assert_eq!(resolve_page("Generated CSS"), Some("generated"));
+        assert_eq!(resolve_page("Legacy (GTK3)"), Some("legacy"));
+        assert_eq!(resolve_page("legacy"), Some("legacy"));
+        assert_eq!(resolve_page("nope"), None);
+    }
+}

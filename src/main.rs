@@ -2,6 +2,7 @@ mod apply;
 mod css;
 mod gsettings;
 mod model;
+mod pack;
 mod presets;
 mod ui;
 
@@ -11,18 +12,22 @@ use model::ThemeConfig;
 
 const USAGE: &str = "ammonite-chrome - theme editor for GNOME 50 / GTK4 / Libadwaita
 
-Usage: ammonite-chrome [OPTIONS]
+Usage: ammonite-chrome [OPTIONS] [FILE.theme]
 
 GUI options:
+  FILE.theme | --load FILE   open with a .theme pack (or legacy JSON preset) loaded
   --preset NAME          start with a built-in preset loaded (not applied)
-  --page NAME            open a page: colors, chrome, gnome, presets, custom, generated, legacy
+  --page NAME            open a page: colors, chrome, gnome, presets, css|custom, output|generated, legacy
 
 Command-line tools:
   --list-presets         list built-in presets
   --print-css [NAME]     print the GTK4 managed block (current config, or preset NAME)
   --print-gtk3-css [NAME]  print the legacy GTK3 managed block
   --apply-preset NAME    headless Apply of a preset (backs up gtk.css first)
-  --css-only             with --apply-preset: do not touch gsettings
+  --apply-theme FILE     headless Apply of a .theme pack (backs up gtk.css first)
+  --css-only             with --apply-preset/--apply-theme: do not touch gsettings
+  --export-theme FILE [--preset NAME]
+                         write a .theme pack of the named preset or current settings
   --reset                remove the ammonite-chrome block from gtk-4.0/gtk-3.0 gtk.css
   --restore-backup       restore the newest gtk.css backups
   -h, --help, --version
@@ -45,6 +50,9 @@ fn main() -> ExitCode {
     let mut opts = ui::Options::default();
     let mut apply_preset: Option<String> = None;
     let mut css_only = false;
+    let mut apply_theme: Option<String> = None;
+    let mut export_theme: Option<String> = None;
+    let mut export_preset: Option<String> = None;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -86,6 +94,21 @@ fn main() -> ExitCode {
                 apply_preset = args.get(i).cloned();
             }
             "--css-only" => css_only = true,
+            "--load" => {
+                i += 1;
+                opts.load = args.get(i).map(Into::into);
+            }
+            "--apply-theme" => {
+                i += 1;
+                apply_theme = args.get(i).cloned();
+            }
+            "--export-theme" => {
+                i += 1;
+                export_theme = args.get(i).cloned();
+            }
+            other if !other.starts_with('-') && opts.load.is_none() => {
+                opts.load = Some(other.into());
+            }
             "--preset" => {
                 i += 1;
                 opts.preset = args.get(i).cloned();
@@ -100,6 +123,62 @@ fn main() -> ExitCode {
             }
         }
         i += 1;
+    }
+
+    // --preset after --export-theme selects what to export
+    if export_theme.is_some() {
+        export_preset = opts.preset.take();
+    }
+
+    if let Some(out) = export_theme {
+        let paths = apply::Paths::from_env();
+        let cfg = match export_preset {
+            Some(n) => match preset_or_exit(&n) {
+                Ok(c) => c,
+                Err(e) => return e,
+            },
+            None => {
+                let mut c = apply::load_current(&paths).unwrap_or_default();
+                gsettings::read_current(&mut c);
+                c
+            }
+        };
+        return match pack::save(std::path::Path::new(&out), &pack::ThemePack::from_config(cfg)) {
+            Ok(()) => {
+                println!("Exported {out}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("ammonite-chrome: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    if let Some(file) = apply_theme {
+        let paths = apply::Paths::from_env();
+        let mut cfg = match pack::load(std::path::Path::new(&file)) {
+            Ok(p) => p.theme,
+            Err(e) => {
+                eprintln!("ammonite-chrome: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if css_only {
+            cfg.apply_gnome = false;
+        }
+        return match apply::apply_all(&paths, &cfg) {
+            Ok(notes) => {
+                for n in notes {
+                    println!("{n}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("ammonite-chrome: {e}");
+                ExitCode::FAILURE
+            }
+        };
     }
 
     if let Some(name) = apply_preset {

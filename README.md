@@ -13,6 +13,9 @@ Part of the Ammonite desktop on Tower5810.
 
 ## Pages
 
+Pages are horizontal tabs under the headerbar: Colors, Chrome, GNOME, Presets, CSS, Output, Legacy.
+(--page accepts the short tab names or the original names.)
+
 GNOME 50 (main):
 - Colors: all 42 Libadwaita named colors as CSS custom properties (--accent-bg-color, ...), with
   per-row override toggle, RGBA color picker, hex/rgba readout and reset.
@@ -38,3 +41,12 @@ the newest backup. The live preview uses an in-app CSS provider scoped to .ac-pr
     nice -n19 ionice -c3 cargo build --release -j8
     nice -n19 ionice -c3 cargo test -j8
 
+
+## .theme packs
+
+A .theme file is a ZIP archive: manifest.json, theme.json (every editor setting) and optional
+assets/... entries (preserved on re-export, not installed yet). Plain JSON presets still load.
+
+    ammonite-chrome ~/my.theme            # or --load ~/my.theme : open the GUI with it loaded
+    ammonite-chrome --apply-theme ~/my.theme [--css-only]
+    ammonite-chrome --export-theme ~/my.theme [--preset nord-dark]
