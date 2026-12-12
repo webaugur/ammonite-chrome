@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Ammonite Chrome
+Comment=Theme editor for GNOME 50 / GTK4 / Libadwaita
+Exec=/home/user/Documents/Grok_Automation/ammonite-chrome/target/release/ammonite-chrome
+Icon=preferences-desktop-theme
+Categories=GTK;GNOME;Settings;DesktopSettings;
+StartupNotify=true

@@ -1,0 +1,1302 @@
+use crate::model::{all_color_keys, css_var, pretty_label, ThemeConfig, COLOR_GROUPS};
+use crate::{apply, css, gsettings, presets};
+use adw::prelude::*;
+use gtk::{gdk, gio, glib, pango};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+#[derive(Default)]
+pub struct Options {
+    pub preset: Option<String>,
+    pub page: Option<String>,
+}
+
+pub struct State {
+    pub cfg: RefCell<ThemeConfig>,
+    pub syncing: Cell<bool>,
+    syncers: RefCell<Vec<Box<dyn Fn(&ThemeConfig)>>>,
+    listeners: RefCell<Vec<Box<dyn Fn(&ThemeConfig)>>>,
+    provider: gtk::CssProvider,
+    toasts: adw::ToastOverlay,
+    window: RefCell<Option<adw::ApplicationWindow>>,
+}
+type S = Rc<State>;
+
+impl State {
+    fn edit(&self, f: impl FnOnce(&mut ThemeConfig)) {
+        if self.syncing.get() {
+            return;
+        }
+        f(&mut self.cfg.borrow_mut());
+        self.changed();
+    }
+    fn changed(&self) {
+        let cfg = self.cfg.borrow().clone();
+        self.provider.load_from_string(&css::generate_preview(&cfg));
+        for l in self.listeners.borrow().iter() {
+            l(&cfg);
+        }
+    }
+    fn load(&self, cfg: ThemeConfig) {
+        *self.cfg.borrow_mut() = cfg.clone();
+        self.syncing.set(true);
+        for s in self.syncers.borrow().iter() {
+            s(&cfg);
+        }
+        self.syncing.set(false);
+        self.changed();
+    }
+    fn on_load(&self, f: impl Fn(&ThemeConfig) + 'static) {
+        self.syncers.borrow_mut().push(Box::new(f));
+    }
+    fn on_change(&self, f: impl Fn(&ThemeConfig) + 'static) {
+        self.listeners.borrow_mut().push(Box::new(f));
+    }
+    fn toast(&self, msg: &str) {
+        let t = adw::Toast::new(msg);
+        t.set_use_markup(false);
+        t.set_timeout(6);
+        self.toasts.add_toast(t);
+    }
+    fn window(&self) -> Option<adw::ApplicationWindow> {
+        self.window.borrow().clone()
+    }
+}
+
+fn prow(title: &str, subtitle: &str) -> adw::ActionRow {
+    let r = adw::ActionRow::builder().title(title).use_markup(false).build();
+    if !subtitle.is_empty() {
+        r.set_subtitle(subtitle);
+    }
+    r
+}
+
+fn group(title: &str, desc: &str) -> adw::PreferencesGroup {
+    let g = adw::PreferencesGroup::builder().title(title).build();
+    if !desc.is_empty() {
+        g.set_description(Some(desc));
+    }
+    g
+}
+
+pub fn rgba_to_string(c: &gdk::RGBA) -> String {
+    let to = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    if c.alpha() >= 0.999 {
+        format!("#{:02x}{:02x}{:02x}", to(c.red()), to(c.green()), to(c.blue()))
+    } else {
+        format!("rgba({},{},{},{:.2})", to(c.red()), to(c.green()), to(c.blue()), c.alpha())
+    }
+}
+
+fn default_rgba(key: &str) -> gdk::RGBA {
+    let p = if adw::StyleManager::default().is_dark() { presets::adwaita_dark() } else { presets::adwaita_light() };
+    p.colors.get(key).and_then(|v| gdk::RGBA::parse(v.as_str()).ok()).unwrap_or(gdk::RGBA::BLACK)
+}
+
+// ---------- Colors ----------
+
+fn color_row(st: &S, key: &'static str) -> adw::ActionRow {
+    let row = prow(&pretty_label(key), &css_var(key));
+    let check = gtk::CheckButton::new();
+    check.set_valign(gtk::Align::Center);
+    check.set_tooltip_text(Some("Override this color (unchecked = inherit from Libadwaita)"));
+    let value = gtk::Label::new(Some("inherit"));
+    value.add_css_class("monospace");
+    value.add_css_class("dim-label");
+    value.set_width_chars(20);
+    value.set_xalign(1.0);
+    let dialog = gtk::ColorDialog::new();
+    dialog.set_with_alpha(true);
+    dialog.set_title(&pretty_label(key));
+    let button = gtk::ColorDialogButton::new(Some(dialog));
+    button.set_valign(gtk::Align::Center);
+    let reset = gtk::Button::from_icon_name("edit-undo-symbolic");
+    reset.add_css_class("flat");
+    reset.set_valign(gtk::Align::Center);
+    reset.set_tooltip_text(Some("Reset (inherit from Libadwaita)"));
+    row.add_prefix(&check);
+    row.add_suffix(&value);
+    row.add_suffix(&button);
+    row.add_suffix(&reset);
+
+    {
+        let st = st.clone();
+        let button = button.clone();
+        check.connect_toggled(move |c| {
+            let on = c.is_active();
+            let v = rgba_to_string(&button.rgba());
+            st.edit(|cfg| {
+                if on {
+                    cfg.colors.insert(key.to_string(), v);
+                } else {
+                    cfg.colors.remove(key);
+                }
+            });
+        });
+    }
+    {
+        let st = st.clone();
+        let check = check.clone();
+        button.connect_rgba_notify(move |b| {
+            if st.syncing.get() {
+                return;
+            }
+            let v = rgba_to_string(&b.rgba());
+            st.edit(|cfg| {
+                cfg.colors.insert(key.to_string(), v);
+            });
+            if !check.is_active() {
+                st.syncing.set(true);
+                check.set_active(true);
+                st.syncing.set(false);
+            }
+        });
+    }
+    {
+        let st = st.clone();
+        let check = check.clone();
+        let button = button.clone();
+        reset.connect_clicked(move |_| {
+            st.syncing.set(true);
+            button.set_rgba(&default_rgba(key));
+            check.set_active(false);
+            st.syncing.set(false);
+            st.edit(|cfg| {
+                cfg.colors.remove(key);
+            });
+        });
+    }
+    {
+        let value = value.clone();
+        st.on_change(move |cfg| match cfg.colors.get(key) {
+            Some(v) => {
+                value.set_text(v);
+                value.remove_css_class("dim-label");
+            }
+            None => {
+                value.set_text("inherit");
+                value.add_css_class("dim-label");
+            }
+        });
+    }
+    st.on_load(move |cfg| match cfg.colors.get(key) {
+        Some(v) => {
+            check.set_active(true);
+            if let Ok(c) = gdk::RGBA::parse(v.as_str()) {
+                button.set_rgba(&c);
+            }
+        }
+        None => {
+            check.set_active(false);
+            button.set_rgba(&default_rgba(key));
+        }
+    });
+    row
+}
+
+fn colors_page(st: &S) -> gtk::Widget {
+    let page = adw::PreferencesPage::new();
+    let intro = group(
+        "Libadwaita 1.9 Colors",
+        "GNOME 50 CSS custom properties (--accent-bg-color and friends). Tick a row to override it; unticked rows inherit the stock value. Changes show in the live preview instantly and are only written on Apply.",
+    );
+    let clear = gtk::Button::with_label("Clear All");
+    clear.set_valign(gtk::Align::Center);
+    let r = prow("Clear all color overrides", "Every color goes back to inherit");
+    r.add_suffix(&clear);
+    {
+        let st = st.clone();
+        clear.connect_clicked(move |_| {
+            let mut c = st.cfg.borrow().clone();
+            c.colors.clear();
+            st.load(c);
+        });
+    }
+    intro.add(&r);
+    page.add(&intro);
+    for (title, keys) in COLOR_GROUPS {
+        let g = group(title, "");
+        for k in keys.iter() {
+            g.add(&color_row(st, k));
+        }
+        page.add(&g);
+    }
+    debug_assert_eq!(all_color_keys().count(), 42);
+    page.upcast()
+}
+
+// ---------- Chrome and geometry ----------
+
+type GetU = fn(&ThemeConfig) -> Option<u32>;
+type SetU = fn(&mut ThemeConfig, Option<u32>);
+type GetB = fn(&ThemeConfig) -> Option<bool>;
+type SetB = fn(&mut ThemeConfig, Option<bool>);
+type GetS = fn(&ThemeConfig) -> Option<String>;
+type SetS = fn(&mut ThemeConfig, Option<String>);
+
+#[allow(clippy::too_many_arguments)]
+fn opt_u32_row(st: &S, title: &str, subtitle: &str, min: f64, max: f64, dflt: u32, get: GetU, set: SetU) -> adw::ActionRow {
+    let row = prow(title, subtitle);
+    let check = gtk::CheckButton::new();
+    check.set_valign(gtk::Align::Center);
+    check.set_tooltip_text(Some("Override (unchecked = stock Libadwaita)"));
+    let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, min, max, 1.0);
+    scale.set_width_request(240);
+    scale.set_draw_value(true);
+    scale.set_digits(0);
+    scale.set_value_pos(gtk::PositionType::Right);
+    scale.set_valign(gtk::Align::Center);
+    scale.set_value(dflt as f64);
+    row.add_prefix(&check);
+    row.add_suffix(&scale);
+    {
+        let st = st.clone();
+        let scale = scale.clone();
+        check.connect_toggled(move |c| {
+            let v = c.is_active().then(|| scale.value().round() as u32);
+            st.edit(|cfg| set(cfg, v));
+        });
+    }
+    {
+        let st = st.clone();
+        let check = check.clone();
+        scale.connect_value_changed(move |s| {
+            if st.syncing.get() {
+                return;
+            }
+            let v = s.value().round() as u32;
+            if !check.is_active() {
+                check.set_active(true);
+            }
+            st.edit(|cfg| set(cfg, Some(v)));
+        });
+    }
+    st.on_load(move |cfg| match get(cfg) {
+        Some(v) => {
+            check.set_active(true);
+            scale.set_value(v as f64);
+        }
+        None => {
+            check.set_active(false);
+            scale.set_value(dflt as f64);
+        }
+    });
+    row
+}
+
+fn opt_bool_row(st: &S, title: &str, subtitle: &str, dflt: bool, get: GetB, set: SetB) -> adw::ActionRow {
+    let row = prow(title, subtitle);
+    let check = gtk::CheckButton::new();
+    check.set_valign(gtk::Align::Center);
+    check.set_tooltip_text(Some("Override (unchecked = stock Libadwaita)"));
+    let sw = gtk::Switch::new();
+    sw.set_valign(gtk::Align::Center);
+    sw.set_active(dflt);
+    row.add_prefix(&check);
+    row.add_suffix(&sw);
+    {
+        let st = st.clone();
+        let sw = sw.clone();
+        check.connect_toggled(move |c| {
+            let v = c.is_active().then(|| sw.is_active());
+            st.edit(|cfg| set(cfg, v));
+        });
+    }
+    {
+        let st = st.clone();
+        let check = check.clone();
+        sw.connect_active_notify(move |s| {
+            if st.syncing.get() {
+                return;
+            }
+            let v = s.is_active();
+            if !check.is_active() {
+                check.set_active(true);
+            }
+            st.edit(|cfg| set(cfg, Some(v)));
+        });
+    }
+    st.on_load(move |cfg| match get(cfg) {
+        Some(v) => {
+            check.set_active(true);
+            sw.set_active(v);
+        }
+        None => {
+            check.set_active(false);
+            sw.set_active(dflt);
+        }
+    });
+    row
+}
+
+fn chrome_page(st: &S) -> gtk::Widget {
+    let page = adw::PreferencesPage::new();
+    let g = group("Corners", "Tick a row to override; unticked rows keep Libadwaita's stock geometry.");
+    g.add(&opt_u32_row(st, "Window corner radius", "--window-radius (px)", 0.0, 24.0, 12,
+        |c| c.geometry.window_radius, |c, v| c.geometry.window_radius = v));
+    g.add(&opt_u32_row(st, "Control, button and card radius", "buttons, entries, dropdowns, cards, boxed lists (px)", 0.0, 16.0, 8,
+        |c| c.geometry.control_radius, |c, v| c.geometry.control_radius = v));
+    page.add(&g);
+    let g = group("Headerbar", "");
+    g.add(&opt_u32_row(st, "Headerbar height", "28 px = compact, 47 px = stock", 28.0, 52.0, 47,
+        |c| c.geometry.headerbar_height, |c, v| c.geometry.headerbar_height = v));
+    page.add(&g);
+    let g = group("Sidebar", "");
+    g.add(&opt_u32_row(st, "Sidebar minimum width", "split-view sidebar pane (px)", 120.0, 360.0, 220,
+        |c| c.geometry.sidebar_width, |c, v| c.geometry.sidebar_width = v));
+    g.add(&opt_bool_row(st, "Sidebar border", "Off = hide the sidebar divider line", true,
+        |c| c.geometry.sidebar_border, |c, v| c.geometry.sidebar_border = v));
+    page.add(&g);
+    let g = group("Scrollbars", "");
+    g.add(&opt_u32_row(st, "Scrollbar slider width", "px", 4.0, 16.0, 8,
+        |c| c.geometry.scrollbar_width, |c, v| c.geometry.scrollbar_width = v));
+    page.add(&g);
+    let g = group("Surfaces", "");
+    g.add(&opt_bool_row(st, "Flat buttons and cards", "On = flat, Off = subtle 1px borders (classic look)", true,
+        |c| c.geometry.flat_style, |c, v| c.geometry.flat_style = v));
+    page.add(&g);
+    page.upcast()
+}
+
+// ---------- GNOME 50 ----------
+
+fn combo_row(st: &S, title: &str, subtitle: &str, options: &[String], get: GetS, set: SetS) -> adw::ComboRow {
+    let strs: Vec<&str> = options.iter().map(|s| s.as_str()).collect();
+    let list = gtk::StringList::new(&strs);
+    let row = adw::ComboRow::builder().title(title).use_markup(false).model(&list).build();
+    if !subtitle.is_empty() {
+        row.set_subtitle(subtitle);
+    }
+    {
+        let st = st.clone();
+        let list = list.clone();
+        row.connect_selected_notify(move |r| {
+            if st.syncing.get() {
+                return;
+            }
+            if let Some(s) = list.string(r.selected()) {
+                st.edit(|c| set(c, Some(s.to_string())));
+            }
+        });
+    }
+    {
+        let row = row.clone();
+        st.on_load(move |cfg| {
+            if let Some(v) = get(cfg) {
+                let n = list.n_items();
+                let idx = (0..n).find(|i| list.string(*i).map(|s| s == v.as_str()).unwrap_or(false));
+                let idx = idx.unwrap_or_else(|| {
+                    list.append(&v);
+                    n
+                });
+                row.set_selected(idx);
+            }
+        });
+    }
+    row
+}
+
+fn font_row(st: &S, title: &str, subtitle: &str, get: GetS, set: SetS) -> adw::ActionRow {
+    let row = prow(title, subtitle);
+    let btn = gtk::FontDialogButton::new(Some(gtk::FontDialog::new()));
+    btn.set_valign(gtk::Align::Center);
+    btn.set_use_font(true);
+    row.add_suffix(&btn);
+    {
+        let st = st.clone();
+        btn.connect_font_desc_notify(move |b| {
+            if st.syncing.get() {
+                return;
+            }
+            if let Some(d) = b.font_desc() {
+                let s = d.to_str().to_string();
+                st.edit(|c| set(c, Some(s)));
+            }
+        });
+    }
+    st.on_load(move |cfg| {
+        if let Some(v) = get(cfg) {
+            btn.set_font_desc(&pango::FontDescription::from_string(&v));
+        }
+    });
+    row
+}
+
+fn strings(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+fn gnome_page(st: &S) -> gtk::Widget {
+    let page = adw::PreferencesPage::new();
+
+    let g = group("Apply Behavior", "Everything on this page is read from your current settings and only written when you press Apply.");
+    let sw = adw::SwitchRow::builder()
+        .title("Apply GNOME Appearance settings on Apply")
+        .subtitle("Off = Apply only writes CSS (gtk.css); gsettings are left alone")
+        .use_markup(false)
+        .build();
+    {
+        let st = st.clone();
+        sw.connect_active_notify(move |s| {
+            let v = s.is_active();
+            st.edit(|c| c.apply_gnome = v);
+        });
+    }
+    {
+        let sw = sw.clone();
+        st.on_load(move |c| sw.set_active(c.apply_gnome));
+    }
+    g.add(&sw);
+    page.add(&g);
+
+    let g = group("Style", "org.gnome.desktop.interface");
+    g.add(&combo_row(st, "Color scheme", "color-scheme", &strings(&["default", "prefer-dark", "prefer-light"]),
+        |c| c.gnome.color_scheme.clone(), |c, v| c.gnome.color_scheme = v));
+    g.add(&combo_row(st, "Accent color", "accent-color",
+        &strings(&["blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "slate"]),
+        |c| c.gnome.accent_color.clone(), |c, v| c.gnome.accent_color = v));
+    let anim = adw::SwitchRow::builder().title("Animations").subtitle("enable-animations").use_markup(false).build();
+    {
+        let st = st.clone();
+        anim.connect_active_notify(move |s| {
+            let v = s.is_active();
+            st.edit(|c| c.gnome.enable_animations = Some(v));
+        });
+    }
+    {
+        let anim = anim.clone();
+        st.on_load(move |c| {
+            if let Some(v) = c.gnome.enable_animations {
+                anim.set_active(v);
+            }
+        });
+    }
+    g.add(&anim);
+    page.add(&g);
+
+    let g = group("Icons and Cursor", "Themes found in /usr/share/icons, ~/.local/share/icons and ~/.icons");
+    g.add(&combo_row(st, "Icon theme", "icon-theme", &gsettings::icon_themes(),
+        |c| c.gnome.icon_theme.clone(), |c, v| c.gnome.icon_theme = v));
+    g.add(&combo_row(st, "Cursor theme", "cursor-theme", &gsettings::cursor_themes(),
+        |c| c.gnome.cursor_theme.clone(), |c, v| c.gnome.cursor_theme = v));
+    page.add(&g);
+
+    let g = group("Fonts", "");
+    g.add(&font_row(st, "Interface font", "font-name", |c| c.gnome.font_name.clone(), |c, v| c.gnome.font_name = v));
+    g.add(&font_row(st, "Document font", "document-font-name",
+        |c| c.gnome.document_font_name.clone(), |c, v| c.gnome.document_font_name = v));
+    g.add(&font_row(st, "Monospace font", "monospace-font-name",
+        |c| c.gnome.monospace_font_name.clone(), |c, v| c.gnome.monospace_font_name = v));
+    let scale = adw::SpinRow::with_range(0.5, 3.0, 0.05);
+    scale.set_title("Text scaling factor");
+    scale.set_subtitle("text-scaling-factor");
+    scale.set_use_markup(false);
+    scale.set_digits(2);
+    {
+        let st = st.clone();
+        scale.connect_value_notify(move |s| {
+            let v = (s.value() * 100.0).round() / 100.0;
+            st.edit(|c| c.gnome.text_scaling_factor = Some(v));
+        });
+    }
+    {
+        let scale = scale.clone();
+        st.on_load(move |c| {
+            if let Some(v) = c.gnome.text_scaling_factor {
+                scale.set_value(v);
+            }
+        });
+    }
+    g.add(&scale);
+    g.add(&combo_row(st, "Hinting", "font-hinting", &strings(&["none", "slight", "medium", "full"]),
+        |c| c.gnome.font_hinting.clone(), |c, v| c.gnome.font_hinting = v));
+    g.add(&combo_row(st, "Antialiasing", "font-antialiasing", &strings(&["none", "grayscale", "rgba"]),
+        |c| c.gnome.font_antialiasing.clone(), |c, v| c.gnome.font_antialiasing = v));
+    page.add(&g);
+
+    let g = group("Window Buttons", "org.gnome.desktop.wm.preferences button-layout");
+    let layouts = strings(&[
+        "appmenu:minimize,maximize,close",
+        ":minimize,maximize,close",
+        ":close",
+        "close,minimize,maximize:",
+        "close:",
+        "menu:minimize,maximize,close",
+    ]);
+    let combo = combo_row(st, "Layout preset", "right side, left side, or close only", &layouts,
+        |c| c.gnome.button_layout.clone(), |c, v| c.gnome.button_layout = v);
+    let entry = adw::EntryRow::builder().title("Custom button-layout string").use_markup(false).build();
+    {
+        let st = st.clone();
+        entry.connect_changed(move |e| {
+            let v = e.text().to_string();
+            st.edit(|c| c.gnome.button_layout = Some(v));
+        });
+    }
+    {
+        let entry = entry.clone();
+        let st2 = st.clone();
+        combo.connect_selected_notify(move |_| {
+            let v = st2.cfg.borrow().gnome.button_layout.clone().unwrap_or_default();
+            if entry.text() != v {
+                let was = st2.syncing.replace(true);
+                entry.set_text(&v);
+                st2.syncing.set(was);
+            }
+        });
+    }
+    {
+        let entry = entry.clone();
+        st.on_load(move |c| entry.set_text(c.gnome.button_layout.as_deref().unwrap_or("")));
+    }
+    g.add(&combo);
+    g.add(&entry);
+    page.add(&g);
+
+    let keys = gsettings::ammonite_keys();
+    let g = group("Ammonite", gsettings::AMMONITE);
+    if keys.is_empty() {
+        g.add(&prow("Ammonite schema not installed", "com.webaugur.ammonite.preferences was not found on this machine"));
+    }
+    for k in keys {
+        let key = k.key.clone();
+        match k.kind {
+            gsettings::AKind::Bool => {
+                let row = adw::SwitchRow::builder().title(k.key.as_str()).subtitle(k.summary.as_str()).use_markup(false).build();
+                {
+                    let st = st.clone();
+                    let key = key.clone();
+                    row.connect_active_notify(move |r| {
+                        let v = r.is_active();
+                        st.edit(|c| {
+                            c.ammonite.insert(key.clone(), serde_json::Value::Bool(v));
+                        });
+                    });
+                }
+                {
+                    let row = row.clone();
+                    st.on_load(move |c| {
+                        if let Some(serde_json::Value::Bool(b)) = c.ammonite.get(&key) {
+                            row.set_active(*b);
+                        }
+                    });
+                }
+                g.add(&row);
+            }
+            gsettings::AKind::Enum(vals) => {
+                let strs: Vec<&str> = vals.iter().map(|s| s.as_str()).collect();
+                let list = gtk::StringList::new(&strs);
+                let row = adw::ComboRow::builder().title(k.key.as_str()).subtitle(k.summary.as_str()).use_markup(false).model(&list).build();
+                {
+                    let st = st.clone();
+                    let key = key.clone();
+                    let vals = vals.clone();
+                    row.connect_selected_notify(move |r| {
+                        if let Some(v) = vals.get(r.selected() as usize) {
+                            let v = v.clone();
+                            st.edit(|c| {
+                                c.ammonite.insert(key.clone(), serde_json::Value::String(v));
+                            });
+                        }
+                    });
+                }
+                {
+                    let row = row.clone();
+                    st.on_load(move |c| {
+                        if let Some(serde_json::Value::String(s)) = c.ammonite.get(&key) {
+                            if let Some(i) = vals.iter().position(|v| v == s) {
+                                row.set_selected(i as u32);
+                            }
+                        }
+                    });
+                }
+                g.add(&row);
+            }
+        }
+    }
+    page.add(&g);
+    page.upcast()
+}
+
+// ---------- Presets ----------
+
+fn file_filter() -> gio::ListStore {
+    let f = gtk::FileFilter::new();
+    f.set_name(Some("Theme JSON"));
+    f.add_pattern("*.json");
+    let store = gio::ListStore::new::<gtk::FileFilter>();
+    store.append(&f);
+    store
+}
+
+fn presets_page(st: &S) -> gtk::Widget {
+    let page = adw::PreferencesPage::new();
+    let g = group("Built-in Presets", "Loading a preset only changes the editor and preview. Nothing is written until Apply.");
+    for p in presets::builtin() {
+        let row = prow(&p.name, &p.description);
+        let b = gtk::Button::with_label("Load");
+        b.set_valign(gtk::Align::Center);
+        let st2 = st.clone();
+        b.connect_clicked(move |_| {
+            let merged = p.merged_onto(&st2.cfg.borrow());
+            st2.load(merged);
+            st2.toast(&format!("Loaded preset {}", p.name));
+        });
+        row.add_suffix(&b);
+        row.set_activatable_widget(Some(&b));
+        g.add(&row);
+    }
+    page.add(&g);
+
+    let user = group("Your Presets", "~/.config/ammonite-chrome/presets");
+    let rows: Rc<RefCell<Vec<adw::ActionRow>>> = Rc::new(RefCell::new(vec![]));
+    let refresh: Rc<dyn Fn()> = {
+        let user = user.clone();
+        let rows = rows.clone();
+        let st = st.clone();
+        Rc::new(move || {
+            for r in rows.borrow_mut().drain(..) {
+                user.remove(&r);
+            }
+            let list = apply::list_user_presets(&apply::Paths::from_env());
+            if list.is_empty() {
+                let r = prow("No saved presets yet", "Use Save Preset below");
+                user.add(&r);
+                rows.borrow_mut().push(r);
+            }
+            for (path, cfg) in list {
+                let r = prow(&cfg.name, &path.display().to_string());
+                let b = gtk::Button::with_label("Load");
+                b.set_valign(gtk::Align::Center);
+                let st2 = st.clone();
+                b.connect_clicked(move |_| {
+                    let merged = cfg.merged_onto(&st2.cfg.borrow());
+                    st2.load(merged);
+                    st2.toast(&format!("Loaded preset {}", cfg.name));
+                });
+                r.add_suffix(&b);
+                user.add(&r);
+                rows.borrow_mut().push(r);
+            }
+        })
+    };
+    refresh();
+    page.add(&user);
+
+    let g = group("Save, Import and Export", "");
+    let name = adw::EntryRow::builder().title("Preset name").use_markup(false).build();
+    let save = gtk::Button::with_label("Save Preset");
+    save.set_valign(gtk::Align::Center);
+    name.add_suffix(&save);
+    {
+        let name = name.clone();
+        st.on_load(move |c| name.set_text(&c.name));
+    }
+    {
+        let st = st.clone();
+        let name = name.clone();
+        let refresh = refresh.clone();
+        save.connect_clicked(move |_| {
+            let n = name.text().trim().to_string();
+            if !n.is_empty() {
+                st.edit(|c| c.name = n);
+            }
+            let cfg = st.cfg.borrow().clone();
+            match apply::save_preset(&apply::Paths::from_env(), &cfg) {
+                Ok(p) => st.toast(&format!("Saved {}", p.display())),
+                Err(e) => st.toast(&format!("Save failed: {e}")),
+            }
+            refresh();
+        });
+    }
+    g.add(&name);
+
+    let import = gtk::Button::with_label("Import JSON");
+    import.set_valign(gtk::Align::Center);
+    let export = gtk::Button::with_label("Export JSON");
+    export.set_valign(gtk::Align::Center);
+    let r = prow("Import or export a theme file", "Theme JSON (same format as saved presets)");
+    r.add_suffix(&import);
+    r.add_suffix(&export);
+    {
+        let st = st.clone();
+        import.connect_clicked(move |_| {
+            let st = st.clone();
+            glib::spawn_future_local(async move {
+                let d = gtk::FileDialog::builder().title("Import Theme JSON").filters(&file_filter()).build();
+                let Ok(file) = d.open_future(st.window().as_ref()).await else { return };
+                let Some(path) = file.path() else { return };
+                match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| ThemeConfig::from_json(&s)) {
+                    Ok(c) => {
+                        let merged = c.merged_onto(&st.cfg.borrow());
+                        st.load(merged);
+                        st.toast(&format!("Imported {}", path.display()));
+                    }
+                    Err(e) => st.toast(&format!("Import failed: {e}")),
+                }
+            });
+        });
+    }
+    {
+        let st = st.clone();
+        export.connect_clicked(move |_| {
+            let st = st.clone();
+            glib::spawn_future_local(async move {
+                let cfg = st.cfg.borrow().clone();
+                let d = gtk::FileDialog::builder()
+                    .title("Export Theme JSON")
+                    .initial_name(apply::preset_file_name(&cfg.name))
+                    .filters(&file_filter())
+                    .build();
+                let Ok(file) = d.save_future(st.window().as_ref()).await else { return };
+                let Some(path) = file.path() else { return };
+                match std::fs::write(&path, cfg.to_json()) {
+                    Ok(()) => st.toast(&format!("Exported {}", path.display())),
+                    Err(e) => st.toast(&format!("Export failed: {e}")),
+                }
+            });
+        });
+    }
+    g.add(&r);
+    page.add(&g);
+    page.upcast()
+}
+
+// ---------- Text pages ----------
+
+fn text_view(editable: bool) -> (gtk::ScrolledWindow, gtk::TextView) {
+    let tv = gtk::TextView::new();
+    tv.set_monospace(true);
+    tv.set_editable(editable);
+    tv.set_cursor_visible(editable);
+    tv.set_wrap_mode(gtk::WrapMode::WordChar);
+    tv.set_top_margin(8);
+    tv.set_bottom_margin(8);
+    tv.set_left_margin(8);
+    tv.set_right_margin(8);
+    let sw = gtk::ScrolledWindow::new();
+    sw.set_child(Some(&tv));
+    sw.set_vexpand(true);
+    sw.add_css_class("card");
+    (sw, tv)
+}
+
+fn buffer_text(tv: &gtk::TextView) -> String {
+    let b = tv.buffer();
+    b.text(&b.start_iter(), &b.end_iter(), false).to_string()
+}
+
+fn text_page(title: &str, desc: &str) -> gtk::Box {
+    let bx = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    bx.set_margin_top(18);
+    bx.set_margin_bottom(18);
+    bx.set_margin_start(18);
+    bx.set_margin_end(18);
+    let t = gtk::Label::new(Some(title));
+    t.add_css_class("title-3");
+    t.set_xalign(0.0);
+    let d = gtk::Label::new(Some(desc));
+    d.set_wrap(true);
+    d.set_xalign(0.0);
+    d.add_css_class("dim-label");
+    bx.append(&t);
+    bx.append(&d);
+    bx
+}
+
+fn custom_css_page(st: &S) -> gtk::Widget {
+    let bx = text_page(
+        "Custom CSS",
+        "Raw GTK4 CSS appended inside the managed block of ~/.config/gtk-4.0/gtk.css on Apply. It is not applied to the live preview, because unscoped CSS would restyle this editor too.",
+    );
+    let (sw, tv) = text_view(true);
+    {
+        let st = st.clone();
+        let tv2 = tv.clone();
+        tv.buffer().connect_changed(move |_| {
+            let s = buffer_text(&tv2);
+            st.edit(|c| c.custom_css = s);
+        });
+    }
+    st.on_load(move |c| {
+        if buffer_text(&tv) != c.custom_css {
+            tv.buffer().set_text(&c.custom_css);
+        }
+    });
+    bx.append(&sw);
+    bx.upcast()
+}
+
+fn generated_page(st: &S) -> gtk::Widget {
+    let bx = text_page(
+        "Generated CSS",
+        "Exactly what Apply writes between the markers in ~/.config/gtk-4.0/gtk.css. CSS outside the markers is never touched.",
+    );
+    let (sw, tv) = text_view(false);
+    let copy = gtk::Button::with_label("Copy to Clipboard");
+    copy.set_halign(gtk::Align::Start);
+    {
+        let tv = tv.clone();
+        copy.connect_clicked(move |b| b.clipboard().set_text(&buffer_text(&tv)));
+    }
+    st.on_change(move |c| tv.buffer().set_text(&css::wrap_block(&css::generate_gtk4(c))));
+    bx.append(&copy);
+    bx.append(&sw);
+    bx.upcast()
+}
+
+fn legacy_page(st: &S) -> gtk::Widget {
+    let page = adw::PreferencesPage::new();
+    let g = group(
+        "Legacy GTK3 Theme",
+        "Only GTK3 (and older) apps use these. GNOME 50 / Libadwaita apps ignore gtk-theme and ~/.config/gtk-3.0.",
+    );
+    g.add(&combo_row(st, "GTK3 theme", "org.gnome.desktop.interface gtk-theme (from /usr/share/themes, ~/.local/share/themes, ~/.themes)",
+        &gsettings::gtk_themes(), |c| c.legacy.gtk_theme.clone(), |c, v| c.legacy.gtk_theme = v));
+    let sync = adw::SwitchRow::builder()
+        .title("Also sync to ~/.config/gtk-3.0/gtk.css")
+        .subtitle("Writes the same colors as @define-color (plus GTK3 theme_* names) in a delimited block, with a backup")
+        .use_markup(false)
+        .build();
+    {
+        let st = st.clone();
+        sync.connect_active_notify(move |s| {
+            let v = s.is_active();
+            st.edit(|c| c.legacy.sync_gtk3 = v);
+        });
+    }
+    {
+        let sync = sync.clone();
+        st.on_load(move |c| sync.set_active(c.legacy.sync_gtk3));
+    }
+    g.add(&sync);
+    page.add(&g);
+
+    let g = group("Extra GTK3-only CSS", "Appended inside the GTK3 managed block only.");
+    let (sw, tv) = text_view(true);
+    sw.set_height_request(120);
+    {
+        let st = st.clone();
+        let tv2 = tv.clone();
+        tv.buffer().connect_changed(move |_| {
+            let s = buffer_text(&tv2);
+            st.edit(|c| c.legacy.gtk3_extra_css = s);
+        });
+    }
+    st.on_load(move |c| {
+        if buffer_text(&tv) != c.legacy.gtk3_extra_css {
+            tv.buffer().set_text(&c.legacy.gtk3_extra_css);
+        }
+    });
+    g.add(&sw);
+    page.add(&g);
+
+    let g = group("Generated GTK3 Block", "What Apply writes to ~/.config/gtk-3.0/gtk.css when sync is on.");
+    let (sw, tv) = text_view(false);
+    sw.set_height_request(280);
+    st.on_change(move |c| tv.buffer().set_text(&css::wrap_block(&css::generate_gtk3(c))));
+    g.add(&sw);
+    page.add(&g);
+    page.upcast()
+}
+
+// ---------- Live preview ----------
+
+fn icon_button(icon: &str) -> gtk::Button {
+    gtk::Button::from_icon_name(icon)
+}
+
+fn linked(children: &[gtk::Widget]) -> gtk::Box {
+    let b = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    b.add_css_class("linked");
+    for c in children {
+        b.append(c);
+    }
+    b
+}
+
+fn pill(text: &str, class: &str) -> gtk::Label {
+    let l = gtk::Label::new(Some(text));
+    l.add_css_class("ac-pill");
+    l.add_css_class(class);
+    l
+}
+
+fn section(title: &str) -> gtk::Label {
+    let l = gtk::Label::new(Some(title));
+    l.add_css_class("heading");
+    l.set_xalign(0.0);
+    l
+}
+
+fn build_preview() -> gtk::Widget {
+    let outer = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    outer.set_margin_top(12);
+    outer.set_margin_bottom(12);
+    outer.set_margin_start(12);
+    outer.set_margin_end(12);
+    let heading = gtk::Label::new(Some("Live Preview"));
+    heading.add_css_class("title-4");
+    heading.set_xalign(0.0);
+    let note = gtk::Label::new(Some("Styled by an in-app CSS provider only. Nothing is written until Apply."));
+    note.add_css_class("dim-label");
+    note.add_css_class("caption");
+    note.set_xalign(0.0);
+    note.set_wrap(true);
+    outer.append(&heading);
+    outer.append(&note);
+
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    root.add_css_class("ac-preview");
+    root.set_overflow(gtk::Overflow::Hidden);
+    root.set_vexpand(true);
+
+    // headerbar
+    let hb = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    hb.add_css_class("ac-headerbar");
+    hb.append(&linked(&[icon_button("go-previous-symbolic").upcast(), icon_button("go-next-symbolic").upcast()]));
+    let crumbs: Vec<gtk::Widget> = ["user", "Documents", "Grok_Automation"]
+        .iter()
+        .map(|s| gtk::Button::with_label(s).upcast())
+        .collect();
+    hb.append(&linked(&crumbs));
+    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    hb.append(&spacer);
+    let search = icon_button("system-search-symbolic");
+    search.add_css_class("flat");
+    let menu = icon_button("open-menu-symbolic");
+    menu.add_css_class("flat");
+    hb.append(&search);
+    hb.append(&menu);
+    for icon in ["window-minimize-symbolic", "window-maximize-symbolic", "window-close-symbolic"] {
+        let b = icon_button(icon);
+        b.add_css_class("circular");
+        b.add_css_class("ac-wincontrol");
+        b.set_valign(gtk::Align::Center);
+        hb.append(&b);
+    }
+    root.append(&hb);
+
+    // body
+    let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    body.set_vexpand(true);
+    let side = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    side.add_css_class("ac-sidebar");
+    let places = gtk::Label::new(Some("Places"));
+    places.add_css_class("heading");
+    places.set_xalign(0.0);
+    places.set_margin_start(12);
+    places.set_margin_top(10);
+    side.append(&places);
+    let list = gtk::ListBox::new();
+    list.add_css_class("navigation-sidebar");
+    for (icon, name) in [
+        ("user-home-symbolic", "Home"),
+        ("document-open-recent-symbolic", "Recent"),
+        ("starred-symbolic", "Starred"),
+        ("user-trash-symbolic", "Trash"),
+    ] {
+        let r = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        r.append(&gtk::Image::from_icon_name(icon));
+        r.append(&gtk::Label::new(Some(name)));
+        list.append(&r);
+    }
+    list.select_row(list.row_at_index(0).as_ref());
+    side.append(&list);
+    body.append(&side);
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    content.set_margin_top(14);
+    content.set_margin_bottom(14);
+    content.set_margin_start(14);
+    content.set_margin_end(14);
+
+    let flow = gtk::FlowBox::new();
+    flow.set_selection_mode(gtk::SelectionMode::None);
+    flow.set_max_children_per_line(6);
+    flow.set_min_children_per_line(3);
+    flow.set_column_spacing(8);
+    flow.set_row_spacing(8);
+    for (icon, name, thumb) in [
+        ("folder", "Desktop", false),
+        ("folder-documents", "Documents", false),
+        ("folder-music", "Music", false),
+        ("folder-pictures", "Pictures", false),
+        ("text-x-generic", "notes.txt", false),
+        ("image-x-generic", "wallpaper.png", true),
+    ] {
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        card.add_css_class("card");
+        card.set_size_request(104, 0);
+        let img = gtk::Image::from_icon_name(icon);
+        img.set_pixel_size(48);
+        img.set_margin_top(10);
+        if thumb {
+            let t = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            t.add_css_class("ac-thumb");
+            t.set_halign(gtk::Align::Center);
+            t.set_margin_top(6);
+            img.set_margin_top(0);
+            t.append(&img);
+            card.append(&t);
+        } else {
+            card.append(&img);
+        }
+        let l = gtk::Label::new(Some(name));
+        l.set_margin_bottom(8);
+        l.set_ellipsize(pango::EllipsizeMode::End);
+        card.append(&l);
+        flow.insert(&card, -1);
+    }
+    content.append(&section("Folders and files"));
+    content.append(&flow);
+
+    content.append(&section("Buttons"));
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let open = gtk::Button::with_label("Open");
+    open.add_css_class("suggested-action");
+    let del = gtk::Button::with_label("Delete");
+    del.add_css_class("destructive-action");
+    let cancel = gtk::Button::with_label("Cancel");
+    let flat = gtk::Button::with_label("More");
+    flat.add_css_class("flat");
+    let pillb = gtk::Button::with_label("Pill");
+    pillb.add_css_class("pill");
+    for b in [&open, &del, &cancel, &flat, &pillb] {
+        buttons.append(b);
+    }
+    content.append(&buttons);
+
+    content.append(&section("Status"));
+    let pills = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    pills.append(&pill("Accent", "ac-accent"));
+    pills.append(&pill("Success", "ac-success"));
+    pills.append(&pill("Warning", "ac-warning"));
+    pills.append(&pill("Error", "ac-error"));
+    pills.append(&pill("Destructive", "ac-destructive"));
+    content.append(&pills);
+    let texts = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+    for (t, c) in [("accent text", "accent"), ("success text", "success"), ("warning text", "warning"), ("error text", "error")] {
+        let l = gtk::Label::new(Some(t));
+        l.add_css_class(c);
+        texts.append(&l);
+    }
+    content.append(&texts);
+
+    content.append(&section("Inputs"));
+    let se = gtk::SearchEntry::new();
+    se.set_placeholder_text(Some("Search files"));
+    content.append(&se);
+    let inputs = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let sw = gtk::Switch::new();
+    sw.set_active(true);
+    sw.set_valign(gtk::Align::Center);
+    let sc = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
+    sc.set_value(60.0);
+    sc.set_hexpand(true);
+    let cb = gtk::CheckButton::with_label("Show hidden");
+    cb.set_active(true);
+    inputs.append(&sw);
+    inputs.append(&sc);
+    inputs.append(&cb);
+    content.append(&inputs);
+
+    content.append(&section("Dialog and popover"));
+    let dp = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let dlg = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    dlg.add_css_class("ac-dialog");
+    dlg.set_hexpand(true);
+    let dt = gtk::Label::new(Some("Rename Folder"));
+    dt.add_css_class("heading");
+    dlg.append(&dt);
+    let de = gtk::Entry::new();
+    de.set_text("Grok_Automation");
+    dlg.append(&de);
+    let db = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    db.set_homogeneous(true);
+    let c2 = gtk::Button::with_label("Cancel");
+    let rn = gtk::Button::with_label("Rename");
+    rn.add_css_class("suggested-action");
+    db.append(&c2);
+    db.append(&rn);
+    dlg.append(&db);
+    let pop = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    pop.add_css_class("ac-popover");
+    pop.set_valign(gtk::Align::Start);
+    for t in ["Open With...", "Copy", "Properties"] {
+        let b = gtk::Button::with_label(t);
+        b.add_css_class("flat");
+        pop.append(&b);
+    }
+    dp.append(&dlg);
+    dp.append(&pop);
+    content.append(&dp);
+
+    content.append(&section("Long list (scrolls)"));
+    let lb = gtk::ListBox::new();
+    lb.add_css_class("boxed-list");
+    lb.set_selection_mode(gtk::SelectionMode::None);
+    for i in 1..=12 {
+        lb.append(&prow(&format!("Recent file {i}"), "Modified today"));
+    }
+    content.append(&lb);
+
+    let scroller = gtk::ScrolledWindow::new();
+    scroller.set_child(Some(&content));
+    scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
+    scroller.set_vscrollbar_policy(gtk::PolicyType::Always);
+    scroller.set_overlay_scrolling(false);
+    scroller.set_hexpand(true);
+    scroller.set_vexpand(true);
+    scroller.add_css_class("ac-content");
+    body.append(&scroller);
+    root.append(&body);
+    let status = gtk::Label::new(Some("6 items, 1.2 TB free"));
+    status.add_css_class("ac-statusbar");
+    status.set_xalign(0.0);
+    root.append(&status);
+    outer.append(&root);
+    outer.upcast()
+}
+
+// ---------- Window ----------
+
+fn do_reset(st: &S) {
+    let Some(win) = st.window() else { return };
+    let d = adw::AlertDialog::new(
+        Some("Reset Theme?"),
+        Some("Remove the ammonite-chrome block from ~/.config/gtk-4.0/gtk.css and ~/.config/gtk-3.0/gtk.css (your own CSS outside the markers stays), or restore the newest backup. GNOME settings are not changed."),
+    );
+    d.add_responses(&[("cancel", "Cancel"), ("restore", "Restore Latest Backup"), ("clear", "Remove Theme Block")]);
+    d.set_response_appearance("clear", adw::ResponseAppearance::Destructive);
+    d.set_default_response(Some("cancel"));
+    d.set_close_response("cancel");
+    let st = st.clone();
+    d.connect_response(None, move |_, resp| {
+        let paths = apply::Paths::from_env();
+        let notes = match resp {
+            "clear" => apply::reset_all(&paths, false),
+            "restore" => apply::reset_all(&paths, true),
+            _ => return,
+        };
+        st.toast(&notes.join(" | "));
+    });
+    d.present(Some(&win));
+}
+
+pub fn build(app: &adw::Application, opts: &Options) {
+    if let Some(w) = app.active_window() {
+        w.present();
+        return;
+    }
+    let provider = gtk::CssProvider::new();
+    if let Some(d) = gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(&d, &provider, gtk::STYLE_PROVIDER_PRIORITY_USER + 1);
+    }
+    let paths = apply::Paths::from_env();
+    let mut cfg = apply::load_current(&paths).unwrap_or_default();
+    gsettings::read_current(&mut cfg);
+    if let Some(name) = &opts.preset {
+        match presets::find(name) {
+            Some(p) => cfg = p.merged_onto(&cfg),
+            None => eprintln!("ammonite-chrome: unknown preset '{name}'"),
+        }
+    }
+    let toasts = adw::ToastOverlay::new();
+    let st: S = Rc::new(State {
+        cfg: RefCell::new(cfg.clone()),
+        syncing: Cell::new(false),
+        syncers: RefCell::new(vec![]),
+        listeners: RefCell::new(vec![]),
+        provider,
+        toasts: toasts.clone(),
+        window: RefCell::new(None),
+    });
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title("Ammonite Chrome")
+        .default_width(1440)
+        .default_height(880)
+        .build();
+    *st.window.borrow_mut() = Some(window.clone());
+
+    st.on_change(|cfg| {
+        let sm = adw::StyleManager::default();
+        let want = match cfg.gnome.color_scheme.as_deref() {
+            Some("prefer-dark") => adw::ColorScheme::ForceDark,
+            Some(_) => adw::ColorScheme::ForceLight,
+            None => adw::ColorScheme::Default,
+        };
+        if sm.color_scheme() != want {
+            sm.set_color_scheme(want);
+        }
+    });
+
+    let stack = gtk::Stack::new();
+    stack.set_transition_type(gtk::StackTransitionType::Crossfade);
+    stack.set_hexpand(true);
+    stack.add_titled(&colors_page(&st), Some("colors"), "Colors");
+    stack.add_titled(&chrome_page(&st), Some("chrome"), "Chrome and Geometry");
+    stack.add_titled(&gnome_page(&st), Some("gnome"), "GNOME 50 Appearance");
+    stack.add_titled(&presets_page(&st), Some("presets"), "Presets");
+    stack.add_titled(&custom_css_page(&st), Some("custom"), "Custom CSS");
+    stack.add_titled(&generated_page(&st), Some("generated"), "Generated CSS");
+    stack.add_titled(&legacy_page(&st), Some("legacy"), "Legacy (GTK3)");
+    let sidebar = gtk::StackSidebar::new();
+    sidebar.set_stack(&stack);
+    sidebar.set_width_request(190);
+    let editor = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    editor.append(&sidebar);
+    editor.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+    editor.append(&stack);
+
+    let pane = gtk::Paned::new(gtk::Orientation::Horizontal);
+    pane.set_start_child(Some(&editor));
+    pane.set_end_child(Some(&build_preview()));
+    pane.set_position(820);
+    pane.set_shrink_start_child(false);
+    pane.set_shrink_end_child(false);
+    toasts.set_child(Some(&pane));
+
+    let title = adw::WindowTitle::new("Ammonite Chrome", &cfg.name);
+    {
+        let title = title.clone();
+        st.on_change(move |c| title.set_subtitle(&c.name));
+    }
+    let header = adw::HeaderBar::new();
+    header.set_title_widget(Some(&title));
+    let apply_btn = gtk::Button::with_label("Apply");
+    apply_btn.add_css_class("suggested-action");
+    apply_btn.set_tooltip_text(Some("Back up, then write the managed block to ~/.config/gtk-4.0/gtk.css (and GNOME settings if enabled)"));
+    {
+        let st = st.clone();
+        apply_btn.connect_clicked(move |_| {
+            let cfg = st.cfg.borrow().clone();
+            match apply::apply_all(&apply::Paths::from_env(), &cfg) {
+                Ok(notes) => st.toast(&format!("{}. Restart GTK4 apps to see CSS changes.", notes.join(" | "))),
+                Err(e) => st.toast(&e),
+            }
+        });
+    }
+    let reset_btn = gtk::Button::with_label("Reset...");
+    {
+        let st = st.clone();
+        reset_btn.connect_clicked(move |_| do_reset(&st));
+    }
+    header.pack_end(&apply_btn);
+    header.pack_start(&reset_btn);
+
+    let tv = adw::ToolbarView::new();
+    tv.add_top_bar(&header);
+    tv.set_content(Some(&toasts));
+    window.set_content(Some(&tv));
+    if let Some(p) = &opts.page {
+        if stack.child_by_name(p).is_some() {
+            stack.set_visible_child_name(p);
+        }
+    }
+    st.load(cfg);
+    window.present();
+}
+
