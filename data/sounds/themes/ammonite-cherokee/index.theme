@@ -1,0 +1,8 @@
+[Sound Theme]
+Name=Ammonite Cherokee
+Comment=Warm cedar flute, frame drum, river stone, woodblock and gourd rattle
+Inherits=freedesktop
+Directories=stereo
+
+[stereo]
+OutputProfile=stereo

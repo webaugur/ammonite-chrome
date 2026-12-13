@@ -5,6 +5,7 @@ mod model;
 mod pack;
 mod presets;
 mod ui;
+mod sounds;
 
 use adw::prelude::*;
 use gtk::glib::ExitCode;
@@ -17,7 +18,7 @@ Usage: ammonite-chrome [OPTIONS] [FILE.theme]
 GUI options:
   FILE.theme | --load FILE   open with a .theme pack (or legacy JSON preset) loaded
   --preset NAME          start with a built-in preset loaded (not applied)
-  --page NAME            open a page: colors, chrome, gnome, presets, css|custom, output|generated, legacy
+  --page NAME            open a page: colors, chrome, gnome, presets, css|custom, output|generated, legacy, sounds
 
 Command-line tools:
   --list-presets         list built-in presets

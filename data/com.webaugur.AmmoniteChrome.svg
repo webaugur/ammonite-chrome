@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Ammonite Chrome app icon: comedy (gold) and tragedy (slate) masks. GPL-3.0-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffd875"/><stop offset="1" stop-color="#e3951b"/>
+    </linearGradient>
+    <linearGradient id="slate" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#dbe3ec"/><stop offset="1" stop-color="#7a8a9e"/>
+    </linearGradient>
+  </defs>
+  <g transform="rotate(-14 44 58)">
+    <path d="M12 22 C30 12 60 12 76 22 C78 54 69 88 44 100 C19 88 10 54 12 22 Z" fill="url(#gold)" stroke="#8a560a" stroke-width="3.5" stroke-linejoin="round"/>
+    <path d="M22 44 Q30 33 38 44 Q30 39 22 44 Z" fill="#5a3606" stroke="#5a3606" stroke-width="2.5" stroke-linejoin="round"/>
+    <path d="M50 44 Q58 33 66 44 Q58 39 50 44 Z" fill="#5a3606" stroke="#5a3606" stroke-width="2.5" stroke-linejoin="round"/>
+    <path d="M24 60 Q44 88 64 60 Q44 72 24 60 Z" fill="#5a3606" stroke="#5a3606" stroke-width="2" stroke-linejoin="round"/>
+  </g>
+  <g transform="rotate(13 84 72)">
+    <path d="M52 36 C70 26 100 26 116 36 C118 68 109 102 84 114 C59 102 50 68 52 36 Z" fill="url(#slate)" stroke="#36414f" stroke-width="3.5" stroke-linejoin="round"/>
+    <path d="M62 54 L79 61 Q71 66 64 60 Z" fill="#232c37" stroke="#232c37" stroke-width="2.5" stroke-linejoin="round"/>
+    <path d="M106 54 L89 61 Q97 66 104 60 Z" fill="#232c37" stroke="#232c37" stroke-width="2.5" stroke-linejoin="round"/>
+    <path d="M66 96 Q84 72 102 96 Q84 84 66 96 Z" fill="#232c37" stroke="#232c37" stroke-width="2" stroke-linejoin="round"/>
+  </g>
+</svg>

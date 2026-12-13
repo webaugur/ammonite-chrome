@@ -1,0 +1,8 @@
+{
+  "uuid": "ammonite-sounds@webaugur.com",
+  "name": "Ammonite Sounds",
+  "description": "Spatial event sounds (window, workspace, overview) and a mouse air whoosh, played by ammonite-soundd. Configure in Ammonite Chrome > Sounds.",
+  "shell-version": ["50"],
+  "settings-schema": "com.webaugur.ammonite.sounds",
+  "url": "https://github.com/webaugur/ammonite"
+}

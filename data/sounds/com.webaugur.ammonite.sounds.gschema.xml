@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist gettext-domain="ammonite-chrome">
+  <schema id="com.webaugur.ammonite.sounds" path="/com/webaugur/ammonite/sounds/">
+    <key name="enabled" type="b"><default>true</default><summary>Play event sounds</summary></key>
+    <key name="theme" type="s">
+      <choices><choice value="cherokee"/><choice value="platinum"/><choice value="yaru"/><choice value="freedesktop"/></choices>
+      <default>'cherokee'</default><summary>Sound theme</summary>
+    </key>
+    <key name="volume" type="d"><range min="0.0" max="1.0"/><default>0.7</default><summary>Event sound volume</summary></key>
+    <key name="spatial-panning" type="b"><default>true</default><summary>Place sounds on the screen triangle (FL top-left, FR top-right, FC bottom-center)</summary></key>
+    <key name="invert-lr" type="b"><default>false</default><summary>Swap left and right</summary></key>
+    <key name="invert-ud" type="b"><default>false</default><summary>Swap up and down (center channel at the top)</summary></key>
+    <key name="sync-system-theme" type="b"><default>true</default><summary>Also use the chosen theme for GNOME system sounds</summary></key>
+    <key name="window-open" type="b"><default>true</default><summary>Window open sound</summary></key>
+    <key name="window-close" type="b"><default>true</default><summary>Window close sound</summary></key>
+    <key name="window-minimize" type="b"><default>true</default><summary>Minimize and restore sounds</summary></key>
+    <key name="window-maximize" type="b"><default>true</default><summary>Maximize and unmaximize sounds</summary></key>
+    <key name="window-focus" type="b"><default>true</default><summary>Quiet tap when focus changes</summary></key>
+    <key name="workspace-switch" type="b"><default>true</default><summary>Workspace switch sound</summary></key>
+    <key name="overview" type="b"><default>true</default><summary>Activities overview sounds</summary></key>
+    <key name="mouse-whoosh-enabled" type="b"><default>true</default><summary>Air whoosh that follows the mouse</summary></key>
+    <key name="mouse-whoosh-intensity" type="d"><range min="0.0" max="1.0"/><default>0.5</default><summary>Air whoosh intensity</summary></key>
+  </schema>
+</schemalist>

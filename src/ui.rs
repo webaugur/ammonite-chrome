@@ -1573,6 +1573,7 @@ pub fn build(app: &adw::Application, opts: &Options) {
         .default_height(880)
         .build();
     *st.window.borrow_mut() = Some(window.clone());
+    window.set_icon_name(Some("com.webaugur.AmmoniteChrome"));
 
     st.on_change(|cfg| {
         let sm = adw::StyleManager::default();
@@ -1597,6 +1598,8 @@ pub fn build(app: &adw::Application, opts: &Options) {
     stack.add_titled(&custom_css_page(&st), Some("custom"), "CSS");
     stack.add_titled(&generated_page(&st), Some("generated"), "Output");
     stack.add_titled(&legacy_page(&st), Some("legacy"), "Legacy");
+    stack.add_titled(&crate::sounds::page({ let st = st.clone(); move |m: &str| st.toast(m) }), Some("sounds"), "Sounds");
+    stack.child_by_name("sounds").unwrap().set_tooltip_text(Some("Event sounds, spatial placement and mouse whoosh"));
     stack.child_by_name("chrome").unwrap().set_tooltip_text(Some("Chrome and Geometry"));
     stack.child_by_name("gnome").unwrap().set_tooltip_text(Some("GNOME 50 Appearance"));
     stack.child_by_name("custom").unwrap().set_tooltip_text(Some("Custom CSS"));
@@ -1708,6 +1711,7 @@ pub fn resolve_page(name: &str) -> Option<&'static str> {
         "output" | "generated" | "generatedcss" => "generated",
         "legacy" | "legacygtk3" | "gtk3" => "legacy",
         "mutter" => "mutter",
+        "sounds" | "sound" | "audio" => "sounds",
         _ => return None,
     })
 }

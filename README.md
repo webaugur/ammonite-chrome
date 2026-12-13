@@ -57,3 +57,14 @@ The "Mutter" tab edits org.gnome.mutter (Window Placement & Behavior, Workspaces
 Display, Input & Responsiveness). Values are read from the current settings, stored
 in the theme JSON / .theme pack under "mutter", and written on Apply when
 "Apply GNOME Appearance settings on Apply" is on. output-luminance is shown read-only.
+
+## Sounds (0.2.0)
+
+The Sounds tab (ammonite-chrome --page sounds) controls com.webaugur.ammonite.sounds:
+theme (Cherokee default, Platinum, Yaru, Freedesktop), volume, spatial placement,
+Invert Left/Right, Invert Up/Down, the mouse air whoosh and per-event switches, with
+test buttons. The ammonite-sounds@webaugur.com GNOME Shell extension forwards window,
+workspace, overview and pointer events to ammonite-soundd (systemd user service),
+which mixes them into one 3-channel PipeWire stream: FL top-left, FR top-right,
+FC bottom-center, equal-power barycentric weights plus a small ITD and tone tilt.
+Sound themes are synthesized by data/sounds/synth-themes.py (no samples).

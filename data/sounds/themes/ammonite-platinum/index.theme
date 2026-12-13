@@ -1,0 +1,8 @@
+[Sound Theme]
+Name=Ammonite Platinum
+Comment=Crisp classic-Mac-inspired ticks, pops, whooshes and pings
+Inherits=freedesktop
+Directories=stereo
+
+[stereo]
+OutputProfile=stereo

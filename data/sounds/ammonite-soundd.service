@@ -1,0 +1,14 @@
+[Unit]
+Description=Ammonite spatial event sounds and mouse air whoosh
+Documentation=file:///usr/share/doc/ammonite-chrome/README.md
+PartOf=graphical-session.target
+Requisite=graphical-session.target
+After=graphical-session.target pipewire.service pipewire-pulse.service
+
+[Service]
+ExecStart=/usr/bin/ammonite-soundd
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target
