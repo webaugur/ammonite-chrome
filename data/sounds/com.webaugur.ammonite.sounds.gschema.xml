@@ -19,8 +19,8 @@
     <key name="workspace-switch" type="b"><default>true</default><summary>Workspace switch sound</summary></key>
     <key name="overview" type="b"><default>true</default><summary>Activities overview sounds</summary></key>
     <key name="mouse-sound-style" type="s">
-      <choices><choice value="harmonic"/><choice value="wind"/></choices>
-      <default>'harmonic'</default><summary>Mouse motion sound style: harmonic (singing bowl) or wind (air whoosh)</summary>
+      <choices><choice value="birds"/><choice value="harmonic"/><choice value="wind"/></choices>
+      <default>'birds'</default><summary>Mouse motion sound style: birds (songbirds talking), harmonic (singing bowl) or wind (air whoosh)</summary>
     </key>
     <key name="mouse-whoosh-enabled" type="b"><default>true</default><summary>Air whoosh that follows the mouse</summary></key>
     <key name="mouse-whoosh-intensity" type="d"><range min="0.0" max="1.0"/><default>0.5</default><summary>Air whoosh intensity</summary></key>

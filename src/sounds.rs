@@ -182,8 +182,8 @@ pub fn page(toast: impl Fn(&str) + 'static) -> gtk::Widget {
 
     let g = group("Motion Sound", "A sound that follows pointer speed and position. Silent when the pointer is still.");
     g.add(&switch(&s, "mouse-whoosh-enabled", "Motion Sound", "Plays as you sweep the pointer across the screen"));
-    const STYLES: [(&str, &str); 2] = [("harmonic", "Harmonic"), ("wind", "Wind")];
-    let sc = adw::ComboRow::builder().title("Style").subtitle("Harmonic: silky singing-bowl tone. Wind: soft moving air").build();
+    const STYLES: [(&str, &str); 3] = [("birds", "Birds"), ("harmonic", "Harmonic"), ("wind", "Wind")];
+    let sc = adw::ComboRow::builder().title("Style").subtitle("Birds: songbirds gently talking. Harmonic: silky singing-bowl tone. Wind: soft moving air").build();
     let sl: Vec<&str> = STYLES.iter().map(|t| t.1).collect();
     sc.set_model(Some(&gtk::StringList::new(&sl)));
     let idx = |v: &str| STYLES.iter().position(|t| t.0 == v).unwrap_or(0) as u32;

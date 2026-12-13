@@ -113,7 +113,7 @@ pub struct Cfg {
 
 impl Default for Cfg {
     fn default() -> Self {
-        Cfg { enabled: true, theme: "cherokee".into(), vol: 0.7, spatial: true, whoosh: true, intensity: 0.5, tone: 0.35, style: MotionStyle::Harmonic, inv_lr: false, inv_ud: false }
+        Cfg { enabled: true, theme: "cherokee".into(), vol: 0.7, spatial: true, whoosh: true, intensity: 0.5, tone: 0.35, style: MotionStyle::Birds, inv_lr: false, inv_ud: false }
     }
 }
 
@@ -203,6 +203,7 @@ pub enum Msg {
 /// and the Sounds panel list) to extend the themeable motion sound.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MotionStyle {
+    Birds,
     Harmonic,
     Wind,
 }
@@ -211,7 +212,8 @@ impl MotionStyle {
     pub fn parse(s: &str) -> MotionStyle {
         match s.trim().trim_matches('\'') {
             "wind" => MotionStyle::Wind,
-            _ => MotionStyle::Harmonic,
+            "harmonic" => MotionStyle::Harmonic,
+            _ => MotionStyle::Birds,
         }
     }
 }
@@ -223,6 +225,151 @@ impl MotionStyle {
 /// control (0 = deep velvet air .. 1 = brighter breeze) scales the cutoff.
 /// 0.2.0 used a resonant band-pass on pink/white noise, which sounded like
 /// chalk on a board.
+/// One songbird syllable (Birds style).
+#[derive(Clone, Copy)]
+struct Chirp {
+    wait: u32,
+    t: u32,
+    len: u32,
+    att: f32,
+    rel: f32,
+    f0: f32,
+    f1: f32,
+    amp: f32,
+    vib: f32,
+    phase: f32,
+    vphase: f32,
+    g: Gains,
+}
+
+/// Birds style state: call-and-response songbird syllables driven by pointer travel.
+pub struct Birds {
+    chirps: Vec<Chirp>,
+    travel: f32,
+    lx: f32,
+    ly: f32,
+    since_lead: u32,
+    rng: u32,
+    side: f32,
+}
+
+impl Default for Birds {
+    fn default() -> Self {
+        Birds { chirps: vec![], travel: 0.0, lx: 0.0, ly: 0.5, since_lead: SR as u32, rng: 0x2545_F491, side: 1.0 }
+    }
+}
+
+impl Birds {
+    fn rnd(&mut self) -> f32 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 17;
+        self.rng ^= self.rng << 5;
+        self.rng as f32 / u32::MAX as f32
+    }
+    fn active(&self) -> bool {
+        !self.chirps.is_empty()
+    }
+    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
+    fn syllable(&mut self, wait_s: f32, dur_s: f32, f0: f32, f1: f32, amp: f32, x: f32, y: f32, r1: f32, r2: f32, r3: f32) {
+        if self.chirps.len() >= 8 {
+            return;
+        }
+        self.chirps.push(Chirp {
+            wait: (wait_s * SR) as u32,
+            t: 0,
+            len: (dur_s * SR) as u32,
+            att: (0.008 + 0.007 * r1) * SR,
+            rel: (0.015 + 0.02 * r2) * SR,
+            f0,
+            f1,
+            amp,
+            vib: 20.0 + 12.0 * r3,
+            phase: 0.0,
+            vphase: 0.0,
+            g: tri_gains(x, y),
+        });
+    }
+    /// Tone -> base register: 0.0 ~1.0-1.7 kHz, 0.35 ~1.5-2.6 kHz, 1.0 ~2.2-3.6 kHz.
+    fn base(tone: f32) -> f32 {
+        let t = tone.clamp(0.0, 1.0);
+        if t < 0.35 { 1000.0 * (1500.0f32 / 1000.0).powf(t / 0.35) } else { 1500.0 * (2200.0f32 / 1500.0).powf((t - 0.35) / 0.65) }
+    }
+    /// Pointer moved: accumulate travel; after enough travel (and a polite gap)
+    /// Bird A calls at the cursor and Bird B answers from a gently offset spot.
+    fn moved(&mut self, x: f32, y: f32, speed: f32, level: f32, tone: f32) {
+        let d = ((x - self.lx) * 0.5).hypot(y - self.ly);
+        self.lx = x;
+        self.ly = y;
+        if speed < 0.1 || level <= 0.0 {
+            return;
+        }
+        self.travel += d;
+        let r: Vec<f32> = (0..16).map(|_| self.rnd()).collect();
+        let need = 0.10 + 0.06 * r[0];
+        if self.travel < need || self.since_lead < (0.42 * SR) as u32 {
+            return;
+        }
+        self.travel = 0.0;
+        self.since_lead = 0;
+        let base = Self::base(tone);
+        let fa = base * (0.9 + 0.2 * r[1]);
+        let amp = (level * 2.0).min(1.0) * 0.32;
+        let dur = 0.045 + 0.04 * r[2];
+        // Bird A: gentle upward "question" glide.
+        self.syllable(0.0, dur, fa, fa * (1.18 + 0.1 * r[3]), amp, x, y, r[4], r[5], r[6]);
+        let two = r[7] < 0.35;
+        if two {
+            // soft "tee-loo" second syllable
+            let w = dur + 0.035 + 0.02 * r[8];
+            self.syllable(w, dur * 0.9, fa * 1.3, fa * 1.05, amp * 0.8, x, y, r[9], r[10], r[11]);
+        }
+        // Bird B: softer, slightly lower, downward "answer" glide, offset in space.
+        self.side = -self.side;
+        let bx = (x + self.side * (0.35 + 0.15 * r[12])).clamp(-1.0, 1.0);
+        let by = (y + (r[13] - 0.5) * 0.3).clamp(0.0, 1.0);
+        let delay = 0.08 + 0.08 * r[14] + if two { 0.08 } else { 0.0 };
+        let fb = fa * (0.84 + 0.06 * r[15]);
+        self.syllable(delay, dur, fb * 1.12, fb * 0.88, amp * 0.6, bx, by, r[4], r[9], r[2]);
+    }
+    fn render(&mut self, out: &mut [f32], moving_style: bool) {
+        if !moving_style {
+            // style switched away: let nothing linger beyond in-flight syllables
+        }
+        self.since_lead = self.since_lead.saturating_add(BLOCK as u32);
+        for c in self.chirps.iter_mut() {
+            for i in 0..BLOCK {
+                if c.wait > 0 {
+                    c.wait -= 1;
+                    continue;
+                }
+                if c.t >= c.len {
+                    break;
+                }
+                let t = c.t as f32;
+                let u = t / c.len as f32;
+                // glide (exponential) plus subtle syrinx vibrato
+                let f = c.f0 * (c.f1 / c.f0).powf(u) * (1.0 + 0.012 * c.vphase.sin());
+                c.vphase += 2.0 * PI * c.vib / SR;
+                c.phase += 2.0 * PI * f / SR;
+                if c.phase > 2.0 * PI {
+                    c.phase -= 2.0 * PI;
+                }
+                let left = (c.len - c.t) as f32;
+                let ea = if t < c.att { 0.5 - 0.5 * (PI * t / c.att).cos() } else { 1.0 };
+                let er = if left < c.rel { 0.5 - 0.5 * (PI * left / c.rel).cos() } else { 1.0 };
+                let e = ea * er * c.amp;
+                let s = (c.phase.sin() + 0.12 * (2.0 * c.phase).sin()) * e;
+                out[i * CH] += s * c.g.fl;
+                out[i * CH + 1] += s * c.g.fr;
+                out[i * CH + 2] += s * c.g.fc;
+                c.t += 1;
+            }
+        }
+        self.chirps.retain(|c| c.wait > 0 || c.t < c.len);
+    }
+}
+
 pub struct Whoosh {
     seed: u32,
     brown: f32,
@@ -245,6 +392,8 @@ pub struct Whoosh {
     spd: f32,
     spd_t: f32,
     mix_h: f32,
+    birds: Birds,
+    cont: f32,
     last_ptr: u64,
     ring: [f32; RING],
     wp: usize,
@@ -252,15 +401,23 @@ pub struct Whoosh {
 
 impl Default for Whoosh {
     fn default() -> Self {
-        Whoosh { seed: 0x9E37_79B9, brown: 0.0, lp1: 0.0, lp2: 0.0, hp: 0.0, tone: 0.35, style: MotionStyle::Harmonic, ph: [0.0; 3], spd: 0.0, spd_t: 0.0, mix_h: 1.0, gain: 0.0, target: 0.0, fc: 300.0, fct: 300.0, x: 0.0, y: 0.0, tx: 0.0, ty: 0.0, scale: 0.0, last_ptr: 0, ring: [0.0; RING], wp: 0 }
+        Whoosh { seed: 0x9E37_79B9, brown: 0.0, lp1: 0.0, lp2: 0.0, hp: 0.0, tone: 0.35, style: MotionStyle::Birds, ph: [0.0; 3], spd: 0.0, spd_t: 0.0, mix_h: 1.0, birds: Birds::default(), cont: 0.0, gain: 0.0, target: 0.0, fc: 300.0, fct: 300.0, x: 0.0, y: 0.0, tx: 0.0, ty: 0.0, scale: 0.0, last_ptr: 0, ring: [0.0; RING], wp: 0 }
     }
 }
 
 impl Whoosh {
     pub fn active(&self) -> bool {
-        self.gain > 1e-4 || self.target > 0.0
+        // In Birds mode the continuous envelope is muted, so only chirps (or a
+        // short crossfade from another style) keep the motion sound active.
+        if self.style == MotionStyle::Birds {
+            return self.birds.active() || (self.cont > 1e-3 && (self.gain > 1e-4 || self.target > 0.0));
+        }
+        self.gain > 1e-4 || self.target > 0.0 || self.birds.active()
     }
     pub fn set_ptr(&mut self, x: f32, y: f32, speed: f32, now: u64) {
+        if self.style == MotionStyle::Birds {
+            self.birds.moved(x, y, speed, self.scale, self.tone);
+        }
         if !self.active() {
             self.x = x;
             self.y = y;
@@ -320,6 +477,8 @@ impl Whoosh {
                 self.spd = 0.0;
                 self.spd_t = 0.0;
             }
+            // Pending or sounding chirps still play out (and the lead timer runs).
+            self.birds.render(out, self.style == MotionStyle::Birds);
             return;
         }
         let k = 1.0 - (-(BLOCK as f32) / (0.03 * SR)).exp();
@@ -345,14 +504,17 @@ impl Whoosh {
             let wind = y.tanh() * self.gain;
             let harm = self.harmonic();
             let mt = if self.style == MotionStyle::Harmonic { 1.0 } else { 0.0 };
+            let ct = if self.style == MotionStyle::Birds { 0.0 } else { 1.0 };
+            self.cont += (ct - self.cont) * 0.004;
             self.mix_h += (mt - self.mix_h) * 0.004;
-            self.ring[self.wp] = harm * self.mix_h + wind * (1.0 - self.mix_h);
+            self.ring[self.wp] = (harm * self.mix_h + wind * (1.0 - self.mix_h)) * self.cont;
             let rd = |d: usize| self.ring[(self.wp + RING - d) % RING];
             out[i * CH] += rd(g.dl) * g.fl;
             out[i * CH + 1] += rd(g.dr) * g.fr;
             out[i * CH + 2] += rd(g.dc) * g.fc;
             self.wp = (self.wp + 1) % RING;
         }
+        self.birds.render(out, self.style == MotionStyle::Birds);
     }
 }
 
@@ -958,7 +1120,72 @@ mod tests {
         assert!(w.iter().map(|s| s * s).sum::<f32>() > 0.0);
         assert_eq!(MotionStyle::parse("'wind'"), MotionStyle::Wind);
         assert_eq!(MotionStyle::parse("harmonic"), MotionStyle::Harmonic);
-        assert_eq!(Cfg::default().style, MotionStyle::Harmonic);
+        assert_eq!(Cfg::default().style, MotionStyle::Birds);
+    }
+
+    fn birds_run(tone: f32, xa: f32) -> (Vec<f32>, Vec<[f32; 3]>, Mixer) {
+        let mut mx = Mixer::default();
+        mx.handle(Msg::Whoosh(1.0, tone));
+        mx.handle(Msg::Style(MotionStyle::Birds));
+        let mut buf = vec![0f32; BLOCK * CH];
+        let (mut mono, mut ch) = (vec![], vec![]);
+        let mut x = xa;
+        for _ in 0..1100 {
+            x = if x > 0.9 { xa } else { x + 0.01 };
+            mx.handle(Msg::Ptr { x, y: 0.3, speed: 2.0 });
+            mx.render(&mut buf);
+            for i in 0..BLOCK {
+                mono.push(buf[i * CH] + buf[i * CH + 1] + buf[i * CH + 2]);
+                ch.push([buf[i * CH], buf[i * CH + 1], buf[i * CH + 2]]);
+            }
+        }
+        (mono, ch, mx)
+    }
+
+    #[test]
+    fn birds_chirp_gently_and_follow_tone() {
+        let mut freqs = vec![];
+        for tone in [0.0f32, 0.35, 1.0] {
+            let (m, _, _) = birds_run(tone, -0.9);
+            let peak = m.iter().fold(0f32, |a, s| a.max(s.abs()));
+            let voiced = m.iter().filter(|s| s.abs() > 1e-4).count() as f32 / m.len() as f32;
+            assert!(peak > 0.01 && peak < 0.8, "tone {tone}: peak {peak}");
+            assert!(voiced > 0.05 && voiced < 0.85, "tone {tone}: discrete syllables, voiced {voiced}");
+            // count syllable onsets (silence -> sound)
+            let mut onsets = 0;
+            let mut quiet = 0;
+            for s in &m {
+                if s.abs() < 1e-5 { quiet += 1; } else { if quiet > 480 { onsets += 1; } quiet = 0; }
+            }
+            let secs = m.len() as f32 / SR;
+            assert!(onsets as f32 / secs <= 6.0, "polite rate: {onsets} in {secs}s");
+            let act: Vec<f32> = m.iter().copied().filter(|s| s.abs() > 1e-4).collect();
+            let z = act.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count() as f32 / (act.len() as f32 / SR) / 2.0;
+            println!("birds tone {tone}: peak {peak:.3} voiced {voiced:.2} onsets {onsets} in {secs:.2}s freq~{z:.0} Hz");
+            freqs.push(z);
+        }
+        assert!(freqs[0] < freqs[1] && freqs[1] < freqs[2], "tone raises pitch: {freqs:?}");
+        assert!(freqs[0] > 800.0 && freqs[2] < 4500.0, "register: {freqs:?}");
+    }
+
+    #[test]
+    fn birds_answer_from_another_spot_and_fall_silent() {
+        let (_, ch, mut mx) = birds_run(0.35, -0.95);
+        // Bird A near left edge -> FL; Bird B offset toward the right -> more FR energy.
+        let e_fl: f32 = ch.iter().map(|c| c[0] * c[0]).sum();
+        let e_fr: f32 = ch.iter().map(|c| c[1] * c[1]).sum();
+        assert!(e_fl > 0.0 && e_fr > 0.02 * e_fl, "answer comes from elsewhere: FL {e_fl} FR {e_fr}");
+        let mut buf = vec![0f32; BLOCK * CH];
+        for _ in 0..(1.0 * SR) as usize / BLOCK {
+            mx.render(&mut buf);
+        }
+        assert!(!mx.active());
+        mx.render(&mut buf);
+        assert!(buf.iter().all(|s| *s == 0.0), "silent after movement stops");
+        assert_eq!(MotionStyle::parse("'birds'"), MotionStyle::Birds);
+        assert_eq!(MotionStyle::parse("harmonic"), MotionStyle::Harmonic);
+        assert_eq!(MotionStyle::parse("'wind'"), MotionStyle::Wind);
+        assert_eq!(Cfg::default().style, MotionStyle::Birds);
     }
 
     #[test]
