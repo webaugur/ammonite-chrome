@@ -242,7 +242,34 @@ struct Chirp {
     g: Gains,
 }
 
-/// Birds style state: call-and-response songbird syllables driven by pointer travel.
+/// One of the twelve flock members.
+#[derive(Clone, Copy)]
+struct BirdKind {
+    pitch: f32,
+    /// 0 up "question", 1 down "sigh", 2 "dee-do" two notes, 3 warble/trill, 4 short "tsip"
+    shape: u8,
+    vib: f32,
+    dur: f32,
+}
+
+const FLOCK: [BirdKind; 13] = [
+    BirdKind { pitch: 0.72, shape: 1, vib: 18.0, dur: 0.085 },
+    BirdKind { pitch: 0.78, shape: 2, vib: 20.0, dur: 0.070 },
+    BirdKind { pitch: 0.84, shape: 0, vib: 22.0, dur: 0.075 },
+    BirdKind { pitch: 0.90, shape: 3, vib: 30.0, dur: 0.080 },
+    BirdKind { pitch: 0.96, shape: 4, vib: 24.0, dur: 0.040 },
+    BirdKind { pitch: 1.02, shape: 0, vib: 26.0, dur: 0.065 },
+    BirdKind { pitch: 1.08, shape: 2, vib: 21.0, dur: 0.060 },
+    BirdKind { pitch: 1.14, shape: 1, vib: 19.0, dur: 0.075 },
+    BirdKind { pitch: 1.20, shape: 3, vib: 34.0, dur: 0.070 },
+    BirdKind { pitch: 1.26, shape: 4, vib: 28.0, dur: 0.038 },
+    BirdKind { pitch: 1.32, shape: 0, vib: 32.0, dur: 0.055 },
+    BirdKind { pitch: 1.38, shape: 3, vib: 36.0, dur: 0.065 },
+    BirdKind { pitch: 1.00, shape: 2, vib: 23.0, dur: 0.068 },
+];
+
+/// Birds style state: a lively 13-bird flock chattering across the screen
+/// triangle, driven by pointer travel.
 pub struct Birds {
     chirps: Vec<Chirp>,
     travel: f32,
@@ -250,12 +277,15 @@ pub struct Birds {
     ly: f32,
     since_lead: u32,
     rng: u32,
-    side: f32,
+    next_bird: usize,
+    speed: f32,
+    /// Syllables started (for tests).
+    pub started: u32,
 }
 
 impl Default for Birds {
     fn default() -> Self {
-        Birds { chirps: vec![], travel: 0.0, lx: 0.0, ly: 0.5, since_lead: SR as u32, rng: 0x2545_F491, side: 1.0 }
+        Birds { chirps: vec![], travel: 0.0, lx: 0.0, ly: 0.5, since_lead: SR as u32, rng: 0x2545_F491, next_bird: 0, speed: 0.0, started: 0 }
     }
 }
 
@@ -269,73 +299,92 @@ impl Birds {
     fn active(&self) -> bool {
         !self.chirps.is_empty()
     }
-    #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
-    fn syllable(&mut self, wait_s: f32, dur_s: f32, f0: f32, f1: f32, amp: f32, x: f32, y: f32, r1: f32, r2: f32, r3: f32) {
-        if self.chirps.len() >= 8 {
-            return;
-        }
-        self.chirps.push(Chirp {
-            wait: (wait_s * SR) as u32,
-            t: 0,
-            len: (dur_s * SR) as u32,
-            att: (0.008 + 0.007 * r1) * SR,
-            rel: (0.015 + 0.02 * r2) * SR,
-            f0,
-            f1,
-            amp,
-            vib: 20.0 + 12.0 * r3,
-            phase: 0.0,
-            vphase: 0.0,
-            g: tri_gains(x, y),
-        });
-    }
     /// Tone -> base register: 0.0 ~1.0-1.7 kHz, 0.35 ~1.5-2.6 kHz, 1.0 ~2.2-3.6 kHz.
     fn base(tone: f32) -> f32 {
         let t = tone.clamp(0.0, 1.0);
         if t < 0.35 { 1000.0 * (1500.0f32 / 1000.0).powf(t / 0.35) } else { 1500.0 * (2200.0f32 / 1500.0).powf((t - 0.35) / 0.65) }
     }
-    /// Pointer moved: accumulate travel; after enough travel (and a polite gap)
-    /// Bird A calls at the cursor and Bird B answers from a gently offset spot.
+    #[allow(clippy::too_many_arguments)]
+    fn note(&mut self, wait_s: f32, dur_s: f32, f0: f32, f1: f32, amp: f32, x: f32, y: f32, vib: f32, depth: f32, r: f32) {
+        if self.chirps.len() >= 24 {
+            return;
+        }
+        self.chirps.push(Chirp {
+            wait: (wait_s.max(0.0) * SR) as u32,
+            t: 0,
+            len: (dur_s * SR) as u32,
+            att: (0.006 + 0.006 * r) * SR,
+            rel: (0.014 + 0.018 * r) * SR,
+            f0,
+            f1,
+            amp,
+            vib,
+            phase: 0.0,
+            vphase: depth, // reused: vibrato/warble depth for this syllable
+            g: tri_gains(x, y),
+        });
+    }
+    /// Schedule one flock member's call at (x, y), starting after wait_s.
+    fn call(&mut self, bird: usize, wait_s: f32, base: f32, amp: f32, x: f32, y: f32) {
+        let k = FLOCK[bird % 13];
+        let r: Vec<f32> = (0..4).map(|_| self.rnd()).collect();
+        let f = base * k.pitch * (0.97 + 0.06 * r[0]);
+        let dur = (k.dur * (0.92 + 0.16 * r[1])).clamp(0.038, 0.085);
+        match k.shape {
+            0 => self.note(wait_s, dur, f, f * (1.18 + 0.1 * r[2]), amp, x, y, k.vib, 0.012, r[3]),
+            1 => self.note(wait_s, dur, f * 1.12, f * 0.86, amp, x, y, k.vib, 0.012, r[3]),
+            2 => {
+                self.note(wait_s, dur * 0.55, f * 1.12, f * 1.1, amp, x, y, k.vib, 0.01, r[3]);
+                self.note(wait_s + dur * 0.55 + 0.025, dur * 0.6, f * 0.9, f * 0.86, amp * 0.85, x, y, k.vib, 0.01, r[2]);
+            }
+            3 => self.note(wait_s, dur, f, f * 1.04, amp * 0.9, x, y, k.vib, 0.05, r[3]),
+            _ => self.note(wait_s, dur, f * 0.95, f * 1.25, amp * 0.8, x, y, k.vib, 0.008, r[3]),
+        }
+    }
+    /// Pointer moved: accumulate travel; after a little travel (and a short gap
+    /// that tightens with speed) a lead bird calls near the cursor and 2-4
+    /// flockmates answer from around it and across the triangle.
     fn moved(&mut self, x: f32, y: f32, speed: f32, level: f32, tone: f32) {
         let d = ((x - self.lx) * 0.5).hypot(y - self.ly);
         self.lx = x;
         self.ly = y;
-        if speed < 0.1 || level <= 0.0 {
+        self.speed = speed;
+        if speed < 0.08 || level <= 0.0 {
             return;
         }
         self.travel += d;
-        let r: Vec<f32> = (0..16).map(|_| self.rnd()).collect();
-        let need = 0.10 + 0.06 * r[0];
-        if self.travel < need || self.since_lead < (0.42 * SR) as u32 {
+        let sn = (speed / 3.0).clamp(0.0, 1.0);
+        let need = 0.035 - 0.015 * sn;
+        let cooldown = 0.24 - 0.09 * sn;
+        if self.travel < need || (self.since_lead as f32) < cooldown * SR {
             return;
         }
         self.travel = 0.0;
         self.since_lead = 0;
         let base = Self::base(tone);
-        let fa = base * (0.9 + 0.2 * r[1]);
-        let amp = (level * 2.0).min(1.0) * 0.32;
-        let dur = 0.045 + 0.04 * r[2];
-        // Bird A: gentle upward "question" glide.
-        self.syllable(0.0, dur, fa, fa * (1.18 + 0.1 * r[3]), amp, x, y, r[4], r[5], r[6]);
-        let two = r[7] < 0.35;
-        if two {
-            // soft "tee-loo" second syllable
-            let w = dur + 0.035 + 0.02 * r[8];
-            self.syllable(w, dur * 0.9, fa * 1.3, fa * 1.05, amp * 0.8, x, y, r[9], r[10], r[11]);
+        let amp = (level * 2.0).min(1.0) * 0.26;
+        let lead = self.next_bird;
+        self.next_bird = (self.next_bird + 1) % 13;
+        let jx = x + (self.rnd() - 0.5) * 0.1;
+        let jy = y + (self.rnd() - 0.5) * 0.1;
+        self.call(lead, 0.0, base, amp, jx.clamp(-1.0, 1.0), jy.clamp(0.0, 1.0));
+        let n = 2 + (self.rnd() * 2.0) as usize;
+        for i in 0..n.min(4) {
+            let bird = self.next_bird;
+            self.next_bird = (self.next_bird + 1) % 13;
+            let delay = 0.035 + 0.205 * self.rnd();
+            let (bx, by) = if i % 2 == 0 {
+                // near the cursor
+                (x + (self.rnd() - 0.5) * 0.7, y + (self.rnd() - 0.5) * 0.5)
+            } else {
+                // anywhere across the triangle
+                (self.rnd() * 2.0 - 1.0, self.rnd())
+            };
+            let a = amp * (0.55 + 0.25 * self.rnd());
+            self.call(bird, delay, base, a, bx.clamp(-1.0, 1.0), by.clamp(0.0, 1.0));
         }
-        // Bird B: softer, slightly lower, downward "answer" glide, offset in space.
-        self.side = -self.side;
-        let bx = (x + self.side * (0.35 + 0.15 * r[12])).clamp(-1.0, 1.0);
-        let by = (y + (r[13] - 0.5) * 0.3).clamp(0.0, 1.0);
-        let delay = 0.08 + 0.08 * r[14] + if two { 0.08 } else { 0.0 };
-        let fb = fa * (0.84 + 0.06 * r[15]);
-        self.syllable(delay, dur, fb * 1.12, fb * 0.88, amp * 0.6, bx, by, r[4], r[9], r[2]);
     }
-    fn render(&mut self, out: &mut [f32], moving_style: bool) {
-        if !moving_style {
-            // style switched away: let nothing linger beyond in-flight syllables
-        }
+    fn render(&mut self, out: &mut [f32]) {
         self.since_lead = self.since_lead.saturating_add(BLOCK as u32);
         for c in self.chirps.iter_mut() {
             for i in 0..BLOCK {
@@ -343,14 +392,18 @@ impl Birds {
                     c.wait -= 1;
                     continue;
                 }
+                if c.t == 0 {
+                    self.started += 1;
+                }
                 if c.t >= c.len {
                     break;
                 }
                 let t = c.t as f32;
                 let u = t / c.len as f32;
-                // glide (exponential) plus subtle syrinx vibrato
-                let f = c.f0 * (c.f1 / c.f0).powf(u) * (1.0 + 0.012 * c.vphase.sin());
-                c.vphase += 2.0 * PI * c.vib / SR;
+                let depth = c.vphase;
+                // vphase holds depth; vibrato phase derived from sample index
+                let vib = (2.0 * PI * c.vib * t / SR).sin();
+                let f = c.f0 * (c.f1 / c.f0).powf(u) * (1.0 + depth * vib);
                 c.phase += 2.0 * PI * f / SR;
                 if c.phase > 2.0 * PI {
                     c.phase -= 2.0 * PI;
@@ -478,7 +531,7 @@ impl Whoosh {
                 self.spd_t = 0.0;
             }
             // Pending or sounding chirps still play out (and the lead timer runs).
-            self.birds.render(out, self.style == MotionStyle::Birds);
+            self.birds.render(out);
             return;
         }
         let k = 1.0 - (-(BLOCK as f32) / (0.03 * SR)).exp();
@@ -514,7 +567,7 @@ impl Whoosh {
             out[i * CH + 2] += rd(g.dc) * g.fc;
             self.wp = (self.wp + 1) % RING;
         }
-        self.birds.render(out, self.style == MotionStyle::Birds);
+        self.birds.render(out);
     }
 }
 
@@ -1149,7 +1202,7 @@ mod tests {
             let (m, _, _) = birds_run(tone, -0.9);
             let peak = m.iter().fold(0f32, |a, s| a.max(s.abs()));
             let voiced = m.iter().filter(|s| s.abs() > 1e-4).count() as f32 / m.len() as f32;
-            assert!(peak > 0.01 && peak < 0.8, "tone {tone}: peak {peak}");
+            assert!(peak > 0.01 && peak < 1.8, "tone {tone}: summed-channel peak {peak}");
             assert!(voiced > 0.05 && voiced < 0.85, "tone {tone}: discrete syllables, voiced {voiced}");
             // count syllable onsets (silence -> sound)
             let mut onsets = 0;
@@ -1158,7 +1211,8 @@ mod tests {
                 if s.abs() < 1e-5 { quiet += 1; } else { if quiet > 480 { onsets += 1; } quiet = 0; }
             }
             let secs = m.len() as f32 / SR;
-            assert!(onsets as f32 / secs <= 6.0, "polite rate: {onsets} in {secs}s");
+            let syl = 0; let _ = syl;
+            assert!(onsets as f32 / secs <= 30.0, "rate: {onsets} in {secs}s");
             let act: Vec<f32> = m.iter().copied().filter(|s| s.abs() > 1e-4).collect();
             let z = act.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count() as f32 / (act.len() as f32 / SR) / 2.0;
             println!("birds tone {tone}: peak {peak:.3} voiced {voiced:.2} onsets {onsets} in {secs:.2}s freq~{z:.0} Hz");
@@ -1186,6 +1240,29 @@ mod tests {
         assert_eq!(MotionStyle::parse("harmonic"), MotionStyle::Harmonic);
         assert_eq!(MotionStyle::parse("'wind'"), MotionStyle::Wind);
         assert_eq!(Cfg::default().style, MotionStyle::Birds);
+    }
+
+    #[test]
+    fn flock_is_lively_spread_and_clean() {
+        let (_, ch, mut mx) = birds_run(0.35, -0.9);
+        let secs = ch.len() as f32 / SR;
+        let started = mx.wh.birds.started;
+        let rate = started as f32 / secs;
+        let e: [f32; 3] = [0, 1, 2].map(|c| ch.iter().map(|v| v[c] * v[c]).sum());
+        let peak = ch.iter().flat_map(|v| v.iter()).fold(0f32, |m, s| m.max(s.abs()));
+        println!("flock: {started} syllables in {secs:.2}s = {rate:.1}/s, channel energy FL {:.3} FR {:.3} FC {:.3}, peak {peak:.3}", e[0], e[1], e[2]);
+        assert!(rate >= 8.0, "lively flock: {rate}/s");
+        let mn = e.iter().cloned().fold(f32::INFINITY, f32::min); println!("mn {mn}");
+        let mx_e = e.iter().cloned().fold(0.0, f32::max);
+        assert!(mn > 0.08 * mx_e, "spread across FL/FR/FC: {e:?}");
+        assert!(peak < 1.0, "no clipping {peak}");
+        let mut buf = vec![0f32; BLOCK * CH];
+        for _ in 0..(1.0 * SR) as usize / BLOCK {
+            mx.render(&mut buf);
+        }
+        assert!(!mx.active());
+        mx.render(&mut buf);
+        assert!(buf.iter().all(|s| *s == 0.0));
     }
 
     #[test]
