@@ -1,0 +1,13 @@
+[Icon Theme]
+Name=Ammonite Cherokee — Bird Clan
+Comment=Bird Clan (ᎠᏂᏥᏍᏆ) folders in the traditional clan color (Purple); Spiritual messengers · Keepers of birds
+Inherits=Ammonite-Cherokee,Adwaita,hicolor
+Example=folder
+Directories=scalable/places
+
+[scalable/places]
+Size=64
+MinSize=8
+MaxSize=512
+Type=Scalable
+Context=Places

@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE wallpapers SYSTEM "gnome-wp-list.dtd">
+<wallpapers>
+  <wallpaper deleted="false">
+    <name>Cherokee Wolf Clan</name>
+    <filename>/usr/share/backgrounds/ammonite-cherokee/wolf-light.jpg</filename>
+    <filename-dark>/usr/share/backgrounds/ammonite-cherokee/wolf-dark.jpg</filename-dark>
+    <options>zoom</options>
+    <shade_type>solid</shade_type>
+    <pcolor>#F5F0E8</pcolor>
+    <scolor>#161517</scolor>
+  </wallpaper>
+  <wallpaper deleted="false">
+    <name>Cherokee Paint Clan</name>
+    <filename>/usr/share/backgrounds/ammonite-cherokee/paint-light.jpg</filename>
+    <filename-dark>/usr/share/backgrounds/ammonite-cherokee/paint-dark.jpg</filename-dark>
+    <options>zoom</options>
+    <shade_type>solid</shade_type>
+    <pcolor>#F5F0E8</pcolor>
+    <scolor>#161517</scolor>
+  </wallpaper>
+  <wallpaper deleted="false">
+    <name>Cherokee Deer Clan</name>
+    <filename>/usr/share/backgrounds/ammonite-cherokee/deer-light.jpg</filename>
+    <filename-dark>/usr/share/backgrounds/ammonite-cherokee/deer-dark.jpg</filename-dark>
+    <options>zoom</options>
+    <shade_type>solid</shade_type>
+    <pcolor>#F5F0E8</pcolor>
+    <scolor>#161517</scolor>
+  </wallpaper>
+  <wallpaper deleted="false">
+    <name>Cherokee Bird Clan</name>
+    <filename>/usr/share/backgrounds/ammonite-cherokee/bird-light.jpg</filename>
+    <filename-dark>/usr/share/backgrounds/ammonite-cherokee/bird-dark.jpg</filename-dark>
+    <options>zoom</options>
+    <shade_type>solid</shade_type>
+    <pcolor>#F5F0E8</pcolor>
+    <scolor>#161517</scolor>
+  </wallpaper>
+  <wallpaper deleted="false">
+    <name>Cherokee Long Hair Clan</name>
+    <filename>/usr/share/backgrounds/ammonite-cherokee/longhair-light.jpg</filename>
+    <filename-dark>/usr/share/backgrounds/ammonite-cherokee/longhair-dark.jpg</filename-dark>
+    <options>zoom</options>
+    <shade_type>solid</shade_type>
+    <pcolor>#F5F0E8</pcolor>
+    <scolor>#161517</scolor>
+  </wallpaper>
+  <wallpaper deleted="false">
+    <name>Cherokee Blue Clan</name>
+    <filename>/usr/share/backgrounds/ammonite-cherokee/blue-light.jpg</filename>
+    <filename-dark>/usr/share/backgrounds/ammonite-cherokee/blue-dark.jpg</filename-dark>
+    <options>zoom</options>
+    <shade_type>solid</shade_type>
+    <pcolor>#F5F0E8</pcolor>
+    <scolor>#161517</scolor>
+  </wallpaper>
+  <wallpaper deleted="false">
+    <name>Cherokee Wild Potato Clan</name>
+    <filename>/usr/share/backgrounds/ammonite-cherokee/wildpotato-light.jpg</filename>
+    <filename-dark>/usr/share/backgrounds/ammonite-cherokee/wildpotato-dark.jpg</filename-dark>
+    <options>zoom</options>
+    <shade_type>solid</shade_type>
+    <pcolor>#F5F0E8</pcolor>
+    <scolor>#161517</scolor>
+  </wallpaper>
+</wallpapers>

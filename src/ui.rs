@@ -1599,6 +1599,11 @@ pub fn build(app: &adw::Application, opts: &Options) {
     stack.add_titled(&generated_page(&st), Some("generated"), "Output");
     stack.add_titled(&legacy_page(&st), Some("legacy"), "Legacy");
     stack.add_titled(&crate::sounds::page({ let st = st.clone(); move |m: &str| st.toast(m) }), Some("sounds"), "Sounds");
+    stack.add_titled(&crate::wallpaper::page(
+        { let st = st.clone(); move |m: &str| st.toast(m) },
+        { let st = st.clone(); move || st.assets.borrow().clone() },
+        { let st = st.clone(); move || st.window() },
+    ), Some("wallpaper"), "Wallpaper");
     stack.child_by_name("sounds").unwrap().set_tooltip_text(Some("Event sounds, spatial placement and mouse whoosh"));
     stack.child_by_name("chrome").unwrap().set_tooltip_text(Some("Chrome and Geometry"));
     stack.child_by_name("gnome").unwrap().set_tooltip_text(Some("GNOME 50 Appearance"));
@@ -1712,6 +1717,7 @@ pub fn resolve_page(name: &str) -> Option<&'static str> {
         "legacy" | "legacygtk3" | "gtk3" => "legacy",
         "mutter" => "mutter",
         "sounds" | "sound" | "audio" => "sounds",
+        "wallpaper" | "wallpapers" | "background" | "clan" | "clans" => "wallpaper",
         _ => return None,
     })
 }

@@ -1,0 +1,13 @@
+[Icon Theme]
+Name=Ammonite Cherokee — Wolf Clan
+Comment=Wolf Clan (ᎠᏂᏩᏯ) folders in the traditional clan color (Red); Protectors · War Chiefs
+Inherits=Ammonite-Cherokee,Adwaita,hicolor
+Example=folder
+Directories=scalable/places
+
+[scalable/places]
+Size=64
+MinSize=8
+MaxSize=512
+Type=Scalable
+Context=Places

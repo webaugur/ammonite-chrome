@@ -1,0 +1,13 @@
+[Icon Theme]
+Name=Ammonite Cherokee — Blue Clan
+Comment=Blue Clan (ᎠᏂᏌᎰᏂ) folders in the traditional clan color (Blue); Medicine for children
+Inherits=Ammonite-Cherokee,Adwaita,hicolor
+Example=folder
+Directories=scalable/places
+
+[scalable/places]
+Size=64
+MinSize=8
+MaxSize=512
+Type=Scalable
+Context=Places

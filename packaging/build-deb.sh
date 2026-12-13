@@ -67,6 +67,11 @@ for t in ammonite-cherokee ammonite-platinum; do
 done
 install -D -m 644 "$ROOT/data/com.webaugur.AmmoniteChrome.svg" "$D/usr/share/icons/hicolor/scalable/apps/com.webaugur.AmmoniteChrome.svg"
 
+# Seven Clans art (wallpapers, icon themes, GTK + Ptyxis palettes) for the Wallpaper page.
+install -d -m 755 "$D/usr/share/ammonite-chrome"
+cp -r "$ROOT/data/clans" "$D/usr/share/ammonite-chrome/clans"
+chmod -R u=rwX,go=rX "$D/usr/share/ammonite-chrome/clans"
+
 # Runtime Depends from the binary's shared library links.
 mkdir -p "$STAGE/debian"
 printf 'Source: %s\n\nPackage: %s\nArchitecture: %s\n' "$PKG" "$PKG" "$ARCH" > "$STAGE/debian/control"
