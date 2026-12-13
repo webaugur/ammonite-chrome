@@ -642,6 +642,197 @@ fn gnome_page(st: &S) -> gtk::Widget {
     page.upcast()
 }
 
+// ---------- Mutter (org.gnome.mutter) ----------
+
+fn mutter_bool_row(st: &S, key: &'static str, title: &str, subtitle: &str) -> adw::SwitchRow {
+    let row = adw::SwitchRow::builder().title(title).subtitle(subtitle).use_markup(false).build();
+    {
+        let st = st.clone();
+        row.connect_active_notify(move |r| {
+            let v = r.is_active();
+            st.edit(|c| {
+                c.mutter.insert(key.to_string(), serde_json::Value::Bool(v));
+            });
+        });
+    }
+    {
+        let row = row.clone();
+        st.on_load(move |c| {
+            if let Some(serde_json::Value::Bool(b)) = c.mutter.get(key) {
+                row.set_active(*b);
+            }
+        });
+    }
+    row
+}
+
+fn mutter_spin_row(st: &S, key: &'static str, title: &str, subtitle: &str, min: f64, max: f64, step: f64) -> adw::SpinRow {
+    let row = adw::SpinRow::with_range(min, max, step);
+    row.set_title(title);
+    row.set_subtitle(subtitle);
+    row.set_use_markup(false);
+    row.set_digits(0);
+    {
+        let st = st.clone();
+        row.connect_value_notify(move |r| {
+            let v = r.value().round() as i64;
+            st.edit(|c| {
+                c.mutter.insert(key.to_string(), serde_json::Value::from(v));
+            });
+        });
+    }
+    {
+        let row = row.clone();
+        st.on_load(move |c| {
+            if let Some(v) = c.mutter.get(key).and_then(|v| v.as_i64()) {
+                row.set_value(v as f64);
+            }
+        });
+    }
+    row
+}
+
+fn mutter_entry_row(st: &S, key: &'static str, title: &str) -> adw::EntryRow {
+    let row = adw::EntryRow::builder().title(title).use_markup(false).build();
+    {
+        let st = st.clone();
+        row.connect_changed(move |e| {
+            let v = e.text().to_string();
+            st.edit(|c| {
+                c.mutter.insert(key.to_string(), serde_json::Value::String(v));
+            });
+        });
+    }
+    {
+        let row = row.clone();
+        st.on_load(move |c| {
+            if let Some(v) = c.mutter.get(key).and_then(|v| v.as_str()) {
+                if row.text() != v {
+                    row.set_text(v);
+                }
+            }
+        });
+    }
+    row
+}
+
+fn mutter_flags(c: &ThemeConfig) -> Vec<String> {
+    c.mutter
+        .get("experimental-features")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
+}
+
+fn mutter_flag_row(st: &S, flag: &str) -> adw::SwitchRow {
+    let note = if flag == "kms-modifiers" || flag == "autoclose-xwayland" {
+        " (takes effect after logging out and back in)"
+    } else {
+        ""
+    };
+    let row = adw::SwitchRow::builder()
+        .title(flag)
+        .subtitle(format!("experimental-features: {flag}{note}"))
+        .use_markup(false)
+        .build();
+    {
+        let st = st.clone();
+        let flag = flag.to_string();
+        row.connect_active_notify(move |r| {
+            if st.syncing.get() {
+                return;
+            }
+            let want = r.is_active();
+            st.edit(|c| {
+                let mut f = mutter_flags(c);
+                let has = f.iter().any(|x| *x == flag);
+                if want && !has {
+                    f.push(flag.clone());
+                } else if !want && has {
+                    f.retain(|x| *x != flag);
+                }
+                c.mutter.insert(
+                    "experimental-features".into(),
+                    serde_json::Value::Array(f.into_iter().map(serde_json::Value::String).collect()),
+                );
+            });
+        });
+    }
+    {
+        let row = row.clone();
+        let flag = flag.to_string();
+        st.on_load(move |c| row.set_active(mutter_flags(c).iter().any(|x| *x == flag)));
+    }
+    row
+}
+
+fn mutter_page(st: &S) -> gtk::Widget {
+    let page = adw::PreferencesPage::new();
+    if !gsettings::mutter_available() {
+        let g = group("Mutter", "org.gnome.mutter");
+        g.add(&prow("Mutter schema not installed", "org.gnome.mutter was not found on this machine"));
+        page.add(&g);
+        return page.upcast();
+    }
+
+    let g = group(
+        "Window Placement &amp; Behavior",
+        "org.gnome.mutter. Values are read from your current settings, saved with the theme, and written only when you press Apply (with GNOME settings enabled on the GNOME tab).",
+    );
+    let rows: [(&str, &str, &str); 4] = [
+        ("attach-modal-dialogs", "Attach Modal Dialogs",
+         "attach-modal-dialogs: on = dialogs attached to the parent titlebar; off = separate windows (Ammonite default)"),
+        ("center-new-windows", "Center New Windows", "center-new-windows"),
+        ("auto-maximize", "Auto-Maximize Nearly Screen-Sized Windows", "auto-maximize"),
+        ("edge-tiling", "Edge Tiling", "edge-tiling: dropping a window on a screen edge tiles or maximizes it"),
+    ];
+    for (k, t, sub) in rows {
+        if gsettings::mutter_has_key(k) {
+            g.add(&mutter_bool_row(st, k, t, sub));
+        }
+    }
+    if gsettings::mutter_has_key("draggable-border-width") {
+        g.add(&mutter_spin_row(st, "draggable-border-width", "Draggable Border Width",
+            "draggable-border-width: total draggable border in pixels (0-64)", 0.0, 64.0, 1.0));
+    }
+    if gsettings::mutter_has_key("focus-change-on-pointer-rest") {
+        g.add(&mutter_bool_row(st, "focus-change-on-pointer-rest", "Change Focus Only When the Pointer Stops",
+            "focus-change-on-pointer-rest: only for sloppy/mouse focus modes"));
+    }
+    page.add(&g);
+
+    let g = group("Workspaces", "org.gnome.mutter");
+    if gsettings::mutter_has_key("dynamic-workspaces") {
+        g.add(&mutter_bool_row(st, "dynamic-workspaces", "Dynamic Workspaces",
+            "dynamic-workspaces: off = fixed number (org.gnome.desktop.wm.preferences num-workspaces)"));
+    }
+    if gsettings::mutter_has_key("workspaces-only-on-primary") {
+        g.add(&mutter_bool_row(st, "workspaces-only-on-primary", "Workspaces Only on Primary Display", "workspaces-only-on-primary"));
+    }
+    page.add(&g);
+
+    let g = group("Display, Input &amp; Responsiveness", "org.gnome.mutter");
+    for f in gsettings::mutter_experimental_flags() {
+        g.add(&mutter_flag_row(st, &f));
+    }
+    if gsettings::mutter_has_key("check-alive-timeout") {
+        g.add(&mutter_spin_row(st, "check-alive-timeout", "Not-Responding Timeout (ms)",
+            "check-alive-timeout: milliseconds before an unresponsive window is reported; 0 disables", 0.0, 120000.0, 500.0));
+    }
+    if gsettings::mutter_has_key("overlay-key") {
+        g.add(&mutter_entry_row(st, "overlay-key", "Overlay Key (overlay-key, default Super)"));
+    }
+    if gsettings::mutter_has_key("locate-pointer-key") {
+        g.add(&mutter_entry_row(st, "locate-pointer-key", "Locate Pointer Key (locate-pointer-key, default Control_L)"));
+    }
+    if gsettings::mutter_has_key("output-luminance") {
+        g.add(&prow("Output Luminance (read-only)",
+            "output-luminance holds raw a(ssssud) per-output calibration tuples; managed by display settings, not stored in themes"));
+    }
+    page.add(&g);
+    page.upcast()
+}
+
 // ---------- Presets ----------
 
 fn file_filter(name: &str, patterns: &[&str]) -> gio::ListStore {
@@ -1401,6 +1592,7 @@ pub fn build(app: &adw::Application, opts: &Options) {
     stack.add_titled(&colors_page(&st), Some("colors"), "Colors");
     stack.add_titled(&chrome_page(&st), Some("chrome"), "Chrome");
     stack.add_titled(&gnome_page(&st), Some("gnome"), "GNOME");
+    stack.add_titled(&mutter_page(&st), Some("mutter"), "Mutter");
     stack.add_titled(&presets_page(&st), Some("presets"), "Presets");
     stack.add_titled(&custom_css_page(&st), Some("custom"), "CSS");
     stack.add_titled(&generated_page(&st), Some("generated"), "Output");
@@ -1515,6 +1707,7 @@ pub fn resolve_page(name: &str) -> Option<&'static str> {
         "css" | "custom" | "customcss" => "custom",
         "output" | "generated" | "generatedcss" => "generated",
         "legacy" | "legacygtk3" | "gtk3" => "legacy",
+        "mutter" => "mutter",
         _ => return None,
     })
 }

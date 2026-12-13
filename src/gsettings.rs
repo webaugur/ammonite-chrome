@@ -8,11 +8,107 @@ use std::path::{Path, PathBuf};
 pub const IFACE: &str = "org.gnome.desktop.interface";
 pub const WM: &str = "org.gnome.desktop.wm.preferences";
 pub const AMMONITE: &str = "com.webaugur.ammonite.preferences";
+pub const MUTTER: &str = "org.gnome.mutter";
 
 pub fn settings_for(schema: &str) -> Option<(gio::Settings, gio::SettingsSchema)> {
     let src = gio::SettingsSchemaSource::default()?;
     let sc = src.lookup(schema, true)?;
     Some((gio::Settings::new(schema), sc))
+}
+
+/// Keys shown on the Mutter tab, in display order (output-luminance is raw
+/// a(ssssud) calibration data and is shown read-only, never stored in a theme).
+pub const MUTTER_KEYS: &[&str] = &[
+    "attach-modal-dialogs",
+    "center-new-windows",
+    "auto-maximize",
+    "edge-tiling",
+    "draggable-border-width",
+    "focus-change-on-pointer-rest",
+    "dynamic-workspaces",
+    "workspaces-only-on-primary",
+    "experimental-features",
+    "check-alive-timeout",
+    "overlay-key",
+    "locate-pointer-key",
+];
+
+/// Read the live org.gnome.mutter values into cfg.mutter (read-only).
+pub fn read_mutter(cfg: &mut ThemeConfig) {
+    let Some((s, sc)) = settings_for(MUTTER) else { return };
+    for key in MUTTER_KEYS {
+        if !sc.has_key(key) {
+            continue;
+        }
+        let v = s.value(key);
+        let t = v.type_().as_str().to_string();
+        let j = match t.as_str() {
+            "b" => v.get::<bool>().map(serde_json::Value::Bool),
+            "i" => v.get::<i32>().map(|x| serde_json::Value::from(x)),
+            "u" => v.get::<u32>().map(|x| serde_json::Value::from(x)),
+            "s" => v.get::<String>().map(serde_json::Value::String),
+            "as" => v.get::<Vec<String>>().map(|xs| {
+                serde_json::Value::Array(xs.into_iter().map(serde_json::Value::String).collect())
+            }),
+            _ => None,
+        };
+        if let Some(j) = j {
+            cfg.mutter.insert(key.to_string(), j);
+        }
+    }
+}
+
+fn json_to_variant(v: &serde_json::Value, ty: &str) -> Option<glib::Variant> {
+    use glib::prelude::ToVariant;
+    Some(match (v, ty) {
+        (serde_json::Value::Bool(b), "b") => b.to_variant(),
+        (serde_json::Value::Number(n), "i") => i32::try_from(n.as_i64()?).ok()?.to_variant(),
+        (serde_json::Value::Number(n), "u") => u32::try_from(n.as_u64()?).ok()?.to_variant(),
+        (serde_json::Value::String(x), "s") => x.to_variant(),
+        (serde_json::Value::Array(a), "as") => a
+            .iter()
+            .map(|x| x.as_str().map(str::to_string))
+            .collect::<Option<Vec<String>>>()?
+            .to_variant(),
+        _ => return None,
+    })
+}
+
+/// Write cfg.mutter to org.gnome.mutter (only called from Apply, with apply_gnome on).
+pub fn apply_mutter(cfg: &ThemeConfig, rep: &mut ApplyReport) {
+    let Some((s, sc)) = settings_for(MUTTER) else { return };
+    for (k, v) in &cfg.mutter {
+        if !MUTTER_KEYS.contains(&k.as_str()) || !sc.has_key(k) {
+            continue;
+        }
+        let ty = sc.key(k).value_type().as_str().to_string();
+        match json_to_variant(v, &ty) {
+            Some(var) => set_checked(&s, &sc, k, var, rep),
+            None => rep.errors.push(format!("{k}: wrong type in theme")),
+        }
+    }
+}
+
+/// Flag nicks of org.gnome.mutter experimental-features from the installed schema.
+pub fn mutter_experimental_flags() -> Vec<String> {
+    let Some((_, sc)) = settings_for(MUTTER) else { return vec![] };
+    if !sc.has_key("experimental-features") {
+        return vec![];
+    }
+    let r = sc.key("experimental-features").range();
+    let kind = r.child_value(0).get::<String>().unwrap_or_default();
+    if kind != "flags" && kind != "enum" {
+        return vec![];
+    }
+    r.child_value(1).as_variant().and_then(|v| v.get::<Vec<String>>()).unwrap_or_default()
+}
+
+pub fn mutter_available() -> bool {
+    settings_for(MUTTER).is_some()
+}
+
+pub fn mutter_has_key(key: &str) -> bool {
+    settings_for(MUTTER).map(|(_, sc)| sc.has_key(key)).unwrap_or(false)
 }
 
 /// Read the live GNOME / Ammonite values into cfg (read-only).
@@ -48,6 +144,7 @@ pub fn read_current(cfg: &mut ThemeConfig) {
             cfg.ammonite.insert(k.key.clone(), v);
         }
     }
+    read_mutter(cfg);
 }
 
 #[derive(Default, Debug)]
@@ -123,6 +220,7 @@ pub fn apply(cfg: &ThemeConfig) -> ApplyReport {
             set_checked(&s, &sc, k, var, &mut rep);
         }
     }
+    apply_mutter(cfg, &mut rep);
     gio::Settings::sync();
     rep
 }

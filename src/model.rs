@@ -110,6 +110,8 @@ pub struct ThemeConfig {
     pub gnome: GnomeAppearance,
     pub apply_gnome: bool,
     pub ammonite: BTreeMap<String, serde_json::Value>,
+    /// org.gnome.mutter keys (Mutter tab). Only keys present here are written on Apply.
+    pub mutter: BTreeMap<String, serde_json::Value>,
     pub legacy: Legacy,
 }
 
@@ -124,6 +126,7 @@ impl Default for ThemeConfig {
             gnome: GnomeAppearance::default(),
             apply_gnome: true,
             ammonite: BTreeMap::new(),
+            mutter: BTreeMap::new(),
             legacy: Legacy::default(),
         }
     }
@@ -161,6 +164,9 @@ impl ThemeConfig {
         let mut am = base.ammonite.clone();
         am.extend(self.ammonite.clone());
         out.ammonite = am;
+        let mut mu = base.mutter.clone();
+        mu.extend(self.mutter.clone());
+        out.mutter = mu;
         out
     }
 }

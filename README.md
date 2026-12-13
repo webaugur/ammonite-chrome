@@ -50,3 +50,10 @@ assets/... entries (preserved on re-export, not installed yet). Plain JSON prese
     ammonite-chrome ~/my.theme            # or --load ~/my.theme : open the GUI with it loaded
     ammonite-chrome --apply-theme ~/my.theme [--css-only]
     ammonite-chrome --export-theme ~/my.theme [--preset nord-dark]
+
+## Mutter tab
+
+The "Mutter" tab edits org.gnome.mutter (Window Placement & Behavior, Workspaces,
+Display, Input & Responsiveness). Values are read from the current settings, stored
+in the theme JSON / .theme pack under "mutter", and written on Apply when
+"Apply GNOME Appearance settings on Apply" is on. output-luminance is shown read-only.
