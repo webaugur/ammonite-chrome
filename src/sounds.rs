@@ -180,10 +180,35 @@ pub fn page(toast: impl Fn(&str) + 'static) -> gtk::Widget {
     ]));
     page.add(&g);
 
-    let g = group("Mouse Air Whoosh", "Soft moving air that follows pointer speed and position. Silent when the pointer is still.");
-    g.add(&switch(&s, "mouse-whoosh-enabled", "Mouse Air Whoosh", "Air brushes past as you sweep the pointer across the screen"));
-    g.add(&slider(&s, "mouse-whoosh-intensity", "Intensity", "How loud and bright the whoosh gets at speed"));
-    g.add(&slider(&s, "mouse-whoosh-tone", "Whoosh Tone", "Warm and soft on the left, bright and airy on the right"));
+    let g = group("Motion Sound", "A sound that follows pointer speed and position. Silent when the pointer is still.");
+    g.add(&switch(&s, "mouse-whoosh-enabled", "Motion Sound", "Plays as you sweep the pointer across the screen"));
+    const STYLES: [(&str, &str); 2] = [("harmonic", "Harmonic"), ("wind", "Wind")];
+    let sc = adw::ComboRow::builder().title("Style").subtitle("Harmonic: silky singing-bowl tone. Wind: soft moving air").build();
+    let sl: Vec<&str> = STYLES.iter().map(|t| t.1).collect();
+    sc.set_model(Some(&gtk::StringList::new(&sl)));
+    let idx = |v: &str| STYLES.iter().position(|t| t.0 == v).unwrap_or(0) as u32;
+    sc.set_selected(idx(s.string("mouse-sound-style").as_str()));
+    {
+        let s = s.clone();
+        sc.connect_selected_notify(move |c| {
+            let id = STYLES[(c.selected() as usize).min(STYLES.len() - 1)].0;
+            if s.string("mouse-sound-style").as_str() != id {
+                let _ = s.set_string("mouse-sound-style", id);
+            }
+        });
+    }
+    {
+        let sc = sc.clone();
+        s.connect_changed(Some("mouse-sound-style"), move |s, _| {
+            let i = idx(s.string("mouse-sound-style").as_str());
+            if sc.selected() != i {
+                sc.set_selected(i);
+            }
+        });
+    }
+    g.add(&sc);
+    g.add(&slider(&s, "mouse-whoosh-intensity", "Intensity", "How loud the motion sound gets at speed"));
+    g.add(&slider(&s, "mouse-whoosh-tone", "Tone", "Warm and low on the left, bright and high on the right"));
     page.add(&g);
 
     let g = group("Events", "");

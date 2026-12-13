@@ -106,13 +106,14 @@ pub struct Cfg {
     pub whoosh: bool,
     pub intensity: f32,
     pub tone: f32,
+    pub style: MotionStyle,
     pub inv_lr: bool,
     pub inv_ud: bool,
 }
 
 impl Default for Cfg {
     fn default() -> Self {
-        Cfg { enabled: true, theme: "cherokee".into(), vol: 0.7, spatial: true, whoosh: true, intensity: 0.5, tone: 0.35, inv_lr: false, inv_ud: false }
+        Cfg { enabled: true, theme: "cherokee".into(), vol: 0.7, spatial: true, whoosh: true, intensity: 0.5, tone: 0.35, style: MotionStyle::Harmonic, inv_lr: false, inv_ud: false }
     }
 }
 
@@ -141,6 +142,7 @@ impl Cfg {
                     self.tone = f.clamp(0.0, 1.0)
                 }
             }
+            "style" | "mouse-sound-style" => self.style = MotionStyle::parse(v),
             "invlr" | "invert-lr" => self.inv_lr = b,
             "invud" | "invert-ud" => self.inv_ud = b,
             _ => {}
@@ -193,6 +195,25 @@ pub enum Msg {
     Voice(Voice),
     Ptr { x: f32, y: f32, speed: f32 },
     Whoosh(f32, f32),
+    Style(MotionStyle),
+    Reload,
+}
+
+/// Mouse motion sound styles. Add new styles here (and to the schema choices
+/// and the Sounds panel list) to extend the themeable motion sound.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MotionStyle {
+    Harmonic,
+    Wind,
+}
+
+impl MotionStyle {
+    pub fn parse(s: &str) -> MotionStyle {
+        match s.trim().trim_matches('\'') {
+            "wind" => MotionStyle::Wind,
+            _ => MotionStyle::Harmonic,
+        }
+    }
 }
 
 /// Soft air: brown/pink noise through a gentle, non-resonant filter (two
@@ -218,6 +239,12 @@ pub struct Whoosh {
     tx: f32,
     ty: f32,
     pub scale: f32,
+    pub style: MotionStyle,
+    // Harmonic style: continuous phases, smoothed speed and style crossfade.
+    ph: [f32; 3],
+    spd: f32,
+    spd_t: f32,
+    mix_h: f32,
     last_ptr: u64,
     ring: [f32; RING],
     wp: usize,
@@ -225,7 +252,7 @@ pub struct Whoosh {
 
 impl Default for Whoosh {
     fn default() -> Self {
-        Whoosh { seed: 0x9E37_79B9, brown: 0.0, lp1: 0.0, lp2: 0.0, hp: 0.0, tone: 0.35, gain: 0.0, target: 0.0, fc: 300.0, fct: 300.0, x: 0.0, y: 0.0, tx: 0.0, ty: 0.0, scale: 0.0, last_ptr: 0, ring: [0.0; RING], wp: 0 }
+        Whoosh { seed: 0x9E37_79B9, brown: 0.0, lp1: 0.0, lp2: 0.0, hp: 0.0, tone: 0.35, style: MotionStyle::Harmonic, ph: [0.0; 3], spd: 0.0, spd_t: 0.0, mix_h: 1.0, gain: 0.0, target: 0.0, fc: 300.0, fct: 300.0, x: 0.0, y: 0.0, tx: 0.0, ty: 0.0, scale: 0.0, last_ptr: 0, ring: [0.0; RING], wp: 0 }
     }
 }
 
@@ -243,6 +270,7 @@ impl Whoosh {
         let s = ((speed - 0.08) / 2.5).clamp(0.0, 1.0);
         self.target = self.scale * 0.5 * s.powf(0.7);
         self.fct = 250.0 + 3200.0 * (speed / 3.0).clamp(0.0, 1.0);
+        self.spd_t = (speed / 3.0).clamp(0.0, 1.0);
         self.last_ptr = now;
     }
     fn noise(&mut self) -> f32 {
@@ -253,6 +281,30 @@ impl Whoosh {
         // Leaky integrator: brown noise (-6 dB/oct), naturally soft, no hiss.
         self.brown = 0.996 * self.brown + w * 0.09;
         self.brown
+    }
+    /// Harmonic style: noise-free glass-harp / singing-bowl tone. Fundamental
+    /// sine + gentle 2nd harmonic + very faint 3rd and 5th, with continuous
+    /// phase. The tone control sets the base register (~220 Hz at 0.0, ~330 Hz
+    /// at 0.35, ~580 Hz at 1.0); pitch lifts smoothly up to a fifth as speed
+    /// rises. Loudness comes from the shared kinematics envelope (self.gain).
+    fn harmonic(&mut self) -> f32 {
+        self.spd += (self.spd_t - self.spd) * (1.0 - (-1.0 / (0.08 * SR)).exp());
+        let t = self.tone.clamp(0.0, 1.0);
+        let base = if t < 0.35 { 220.0 * (330.0f32 / 220.0).powf(t / 0.35) } else { 330.0 * (580.0f32 / 330.0).powf((t - 0.35) / 0.65) };
+        let f0 = base * (1.0 + 0.5 * self.spd);
+        let warmth = 1.0 - t;
+        let (a2, a3, a5) = (0.18 + 0.22 * warmth, 0.05 + 0.05 * warmth, 0.02 + 0.04 * t);
+        let ratios = [1.0f32, 2.0, 3.0];
+        for k in 0..3 {
+            self.ph[k] += 2.0 * PI * f0 * ratios[k] / SR;
+            if self.ph[k] > 2.0 * PI {
+                self.ph[k] -= 2.0 * PI;
+            }
+        }
+        let ph5 = 5.0 * self.ph[0];
+        let s = self.ph[0].sin() + a2 * self.ph[1].sin() + a3 * self.ph[2].sin() + a5 * ph5.sin();
+        let shimmer = 1.0 + 0.08 * (2.0 * PI * 4.5 * self.ph[0] / (2.0 * PI * f0)).sin();
+        s / (1.0 + a2 + a3 + a5) * shimmer * self.gain * 0.9
     }
     pub fn render(&mut self, out: &mut [f32], clock: u64) {
         if clock.saturating_sub(self.last_ptr) > (0.06 * SR) as u64 {
@@ -265,6 +317,8 @@ impl Whoosh {
                 self.lp2 = 0.0;
                 self.hp = 0.0;
                 self.ring = [0.0; RING];
+                self.spd = 0.0;
+                self.spd_t = 0.0;
             }
             return;
         }
@@ -288,7 +342,11 @@ impl Whoosh {
             self.lp2 += (self.lp1 - self.lp2) * a;
             self.hp += (self.lp2 - self.hp) * HP_A;
             let y = (self.lp2 - self.hp) * (fc / 900.0).sqrt();
-            self.ring[self.wp] = y.tanh() * self.gain;
+            let wind = y.tanh() * self.gain;
+            let harm = self.harmonic();
+            let mt = if self.style == MotionStyle::Harmonic { 1.0 } else { 0.0 };
+            self.mix_h += (mt - self.mix_h) * 0.004;
+            self.ring[self.wp] = harm * self.mix_h + wind * (1.0 - self.mix_h);
             let rd = |d: usize| self.ring[(self.wp + RING - d) % RING];
             out[i * CH] += rd(g.dl) * g.fl;
             out[i * CH + 1] += rd(g.dr) * g.fr;
@@ -315,6 +373,8 @@ impl Mixer {
                 self.voices.push(v)
             }
             Msg::Ptr { x, y, speed } => self.wh.set_ptr(x, y, speed, self.clock),
+            Msg::Style(st) => self.wh.style = st,
+            Msg::Reload => {}
             Msg::Whoosh(s, t) => {
                 self.wh.scale = s;
                 self.wh.tone = t;
@@ -568,6 +628,15 @@ impl Server {
                     self.ptr(v[0], v[1], v[2], v[3], v[4], v[5]);
                 }
             }
+            Some("reload") => {
+                let old = self.cfg.theme.clone();
+                read_gsettings(&mut self.cfg);
+                if old != self.cfg.theme {
+                    self.cache.clear();
+                }
+                let _ = self.tx.send(Msg::Whoosh(self.cfg.whoosh_scale(), self.cfg.tone));
+                let _ = self.tx.send(Msg::Style(self.cfg.style));
+            }
             Some("cfg") => {
                 let old = self.cfg.theme.clone();
                 for kv in it {
@@ -579,6 +648,7 @@ impl Server {
                     self.cache.clear();
                 }
                 let _ = self.tx.send(Msg::Whoosh(self.cfg.whoosh_scale(), self.cfg.tone));
+                let _ = self.tx.send(Msg::Style(self.cfg.style));
             }
             _ => {}
         }
@@ -656,6 +726,30 @@ fn main() {
     let mut cfg = Cfg::default();
     read_gsettings(&mut cfg);
     let _ = tx.send(Msg::Whoosh(cfg.whoosh_scale(), cfg.tone));
+    let _ = tx.send(Msg::Style(cfg.style));
+    // Watch GSettings directly so changes (style, tone, ...) apply even when
+    // the running GNOME Shell extension is an older version.
+    {
+        let p = path.clone();
+        std::thread::spawn(move || loop {
+            let child = Command::new("gsettings").args(["monitor", "com.webaugur.ammonite.sounds"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+            if let Ok(mut c) = child {
+                if let Some(o) = c.stdout.take() {
+                    use std::io::BufRead;
+                    for line in std::io::BufReader::new(o).lines() {
+                        if line.is_err() {
+                            break;
+                        }
+                        if let Ok(s) = UnixDatagram::unbound() {
+                            let _ = s.send_to(b"reload", &p);
+                        }
+                    }
+                }
+                let _ = c.wait();
+            }
+            std::thread::sleep(Duration::from_secs(5));
+        });
+    }
     let mut srv = Server { tx, cfg, cache: HashMap::new(), last: None };
     let mut buf = [0u8; 1024];
     loop {
@@ -808,6 +902,63 @@ mod tests {
         assert!(p0.max(p1).max(p2) < 1.0);
         let ratio = [r0, r1, r2];
         assert!(ratio.iter().cloned().fold(0f32, f32::max) / ratio.iter().cloned().fold(9.0, f32::min) < 2.5, "level stays even: {ratio:?}");
+    }
+
+    fn motion_capture(style: MotionStyle, tone: f32) -> Vec<f32> {
+        let mut mx = Mixer::default();
+        mx.handle(Msg::Whoosh(1.0, tone));
+        mx.handle(Msg::Style(style));
+        let mut buf = vec![0f32; BLOCK * CH];
+        let mut mono = vec![];
+        for b in 0..500 {
+            mx.handle(Msg::Ptr { x: 0.0, y: 1.0, speed: 2.0 });
+            mx.render(&mut buf);
+            if b >= 150 {
+                for i in 0..BLOCK {
+                    mono.push(buf[i * CH] + buf[i * CH + 1] + buf[i * CH + 2]);
+                }
+            }
+        }
+        mono
+    }
+
+    #[test]
+    fn harmonic_is_tonal_smooth_and_follows_tone() {
+        let mut zcr = vec![];
+        for tone in [0.0f32, 0.35, 1.0] {
+            let m = motion_capture(MotionStyle::Harmonic, tone);
+            let rms = (m.iter().map(|s| s * s).sum::<f32>() / m.len() as f32).sqrt();
+            let peak = m.iter().fold(0f32, |a, s| a.max(s.abs()));
+            assert!(rms > 0.005 && peak < 1.0, "tone {tone}: rms {rms} peak {peak}");
+            let step = m.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0f32, f32::max) / rms;
+            assert!(step < 0.5, "tone {tone}: step/rms {step}");
+            let z = m.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count() as f32 / (m.len() as f32 / SR) / 2.0;
+            println!("harmonic tone {tone}: rms {rms:.4} peak {peak:.4} step/rms {step:.3} freq~{z:.0} Hz");
+            zcr.push(z);
+        }
+        assert!(zcr[0] < zcr[1] && zcr[1] < zcr[2], "tone raises pitch: {zcr:?}");
+        assert!(zcr[0] > 150.0 && zcr[2] < 1200.0, "register stays pleasant: {zcr:?}");
+    }
+
+    #[test]
+    fn harmonic_silent_when_still_and_wind_still_works() {
+        let mut mx = Mixer::default();
+        mx.handle(Msg::Whoosh(1.0, 0.35));
+        mx.handle(Msg::Style(MotionStyle::Harmonic));
+        assert_eq!(run(&mut mx, 40).1, 0.0);
+        for _ in 0..20 {
+            mx.handle(Msg::Ptr { x: 0.3, y: 0.4, speed: 3.0 });
+            run(&mut mx, 3);
+        }
+        assert!(run(&mut mx, 2).1 > 0.0);
+        run(&mut mx, (1.5 * SR) as usize / BLOCK);
+        assert!(!mx.active());
+        assert_eq!(run(&mut mx, 10).1, 0.0);
+        let w = motion_capture(MotionStyle::Wind, 0.35);
+        assert!(w.iter().map(|s| s * s).sum::<f32>() > 0.0);
+        assert_eq!(MotionStyle::parse("'wind'"), MotionStyle::Wind);
+        assert_eq!(MotionStyle::parse("harmonic"), MotionStyle::Harmonic);
+        assert_eq!(Cfg::default().style, MotionStyle::Harmonic);
     }
 
     #[test]

@@ -18,6 +18,10 @@
     <key name="window-focus" type="b"><default>true</default><summary>Quiet tap when focus changes</summary></key>
     <key name="workspace-switch" type="b"><default>true</default><summary>Workspace switch sound</summary></key>
     <key name="overview" type="b"><default>true</default><summary>Activities overview sounds</summary></key>
+    <key name="mouse-sound-style" type="s">
+      <choices><choice value="harmonic"/><choice value="wind"/></choices>
+      <default>'harmonic'</default><summary>Mouse motion sound style: harmonic (singing bowl) or wind (air whoosh)</summary>
+    </key>
     <key name="mouse-whoosh-enabled" type="b"><default>true</default><summary>Air whoosh that follows the mouse</summary></key>
     <key name="mouse-whoosh-intensity" type="d"><range min="0.0" max="1.0"/><default>0.5</default><summary>Air whoosh intensity</summary></key>
     <key name="mouse-whoosh-tone" type="d"><range min="0.0" max="1.0"/><default>0.35</default><summary>Air whoosh tone: 0 warm and soft, 1 bright and airy</summary></key>

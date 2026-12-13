@@ -1,6 +1,6 @@
 [package]
 name = "ammonite-chrome"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 description = "Theme editor for GNOME 50 / GTK4 / Libadwaita 1.9 (part of the Ammonite desktop)"
 license = "GPL-3.0-or-later"
