@@ -109,7 +109,7 @@ export default class AmmoniteSoundsExtension extends Extension {
         const b = k => (s.get_boolean(k) ? '1' : '0');
         this._send('cfg enabled=' + b('enabled') + ' theme=' + s.get_string('theme') +
             ' vol=' + s.get_double('volume').toFixed(3) + ' spatial=' + b('spatial-panning') +
-            ' whoosh=' + b('mouse-whoosh-enabled') + ' intensity=' + s.get_double('mouse-whoosh-intensity').toFixed(3) +
+            ' whoosh=' + b('mouse-whoosh-enabled') + ' intensity=' + s.get_double('mouse-whoosh-intensity').toFixed(3) + ' tone=' + s.get_double('mouse-whoosh-tone').toFixed(3) +
             ' invlr=' + b('invert-lr') + ' invud=' + b('invert-ud'));
     }
 

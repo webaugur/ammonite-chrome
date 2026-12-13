@@ -12,8 +12,8 @@ pub const SCHEMA: &str = "com.webaugur.ammonite.sounds";
 pub const EXT_UUID: &str = "ammonite-sounds@webaugur.com";
 /// (gsettings id, label, freedesktop sound theme directory)
 pub const THEMES: &[(&str, &str, &str)] = &[
-    ("cherokee", "Cherokee (Default)", "ammonite-cherokee"),
-    ("platinum", "Platinum (Classic Mac)", "ammonite-platinum"),
+    ("cherokee", "Cherokee", "ammonite-cherokee"),
+    ("platinum", "Platinum", "ammonite-platinum"),
     ("yaru", "Yaru", "Yaru"),
     ("freedesktop", "Freedesktop", "freedesktop"),
 ];
@@ -134,7 +134,7 @@ pub fn page(toast: impl Fn(&str) + 'static) -> gtk::Widget {
     let g = group("Event Sounds", "Sounds for window, workspace and overview events, played by ammonite-soundd. Changes apply immediately.");
     g.add(&switch(&s, "enabled", "Event Sounds", "Master switch for all Ammonite event sounds and the mouse whoosh"));
     g.add(&slider(&s, "volume", "Volume", "Master volume for event sounds and the whoosh"));
-    let combo = adw::ComboRow::builder().title("Sound Theme").subtitle("Cherokee and Platinum include window sounds; Yaru and Freedesktop only have alerts").build();
+    let combo = adw::ComboRow::builder().title("Sound Theme").subtitle("Cherokee (default) and Platinum include window sounds; Yaru and Freedesktop only have alerts").build();
     let labels: Vec<&str> = THEMES.iter().map(|t| t.1).collect();
     combo.set_model(Some(&gtk::StringList::new(&labels)));
     combo.set_selected(theme_index(s.string("theme").as_str()));
@@ -183,6 +183,7 @@ pub fn page(toast: impl Fn(&str) + 'static) -> gtk::Widget {
     let g = group("Mouse Air Whoosh", "Soft moving air that follows pointer speed and position. Silent when the pointer is still.");
     g.add(&switch(&s, "mouse-whoosh-enabled", "Mouse Air Whoosh", "Air brushes past as you sweep the pointer across the screen"));
     g.add(&slider(&s, "mouse-whoosh-intensity", "Intensity", "How loud and bright the whoosh gets at speed"));
+    g.add(&slider(&s, "mouse-whoosh-tone", "Whoosh Tone", "Warm and soft on the left, bright and airy on the right"));
     page.add(&g);
 
     let g = group("Events", "");

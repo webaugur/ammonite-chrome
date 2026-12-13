@@ -10,7 +10,7 @@
 //! Input: datagrams on $XDG_RUNTIME_DIR/ammonite-soundd.sock, one command per line:
 //!   play <event-name> <x -1..1> <y 0..1>
 //!   ptr <px> <py> <mon-x> <mon-y> <mon-w> <mon-h>
-//!   cfg key=value ...   (enabled theme vol spatial whoosh intensity invlr invud)
+//!   cfg key=value ...   (enabled theme vol spatial whoosh intensity tone invlr invud)
 //! Output: one long-lived pw-cat stream (48 kHz f32, FL,FR,FC), closed after
 //! 3 s of silence so the sink can suspend.
 //! SPDX-License-Identifier: GPL-3.0-or-later
@@ -28,7 +28,19 @@ const SR: f32 = 48000.0;
 const CH: usize = 3;
 const BLOCK: usize = 128;
 const MAX_ITD_S: f32 = 0.00045;
+/// Whoosh tone 0..1 -> cutoff multiplier: 0.5 at 0 (deep velvet), 1.0 at
+/// the 0.35 default (smooth neutral air), 1.6 at 1 (brighter breeze).
+pub fn tone_mult(tone: f32) -> f32 {
+    let t = tone.clamp(0.0, 1.0);
+    if t < 0.35 {
+        0.5 + (t / 0.35) * 0.5
+    } else {
+        1.0 + ((t - 0.35) / 0.65) * 0.6
+    }
+}
 const RING: usize = 64;
+/// One-pole high-pass coefficient for 120 Hz at 48 kHz.
+const HP_A: f32 = 0.01558;
 const PI: f32 = std::f32::consts::PI;
 
 #[derive(Clone, Copy, Debug)]
@@ -93,13 +105,14 @@ pub struct Cfg {
     pub spatial: bool,
     pub whoosh: bool,
     pub intensity: f32,
+    pub tone: f32,
     pub inv_lr: bool,
     pub inv_ud: bool,
 }
 
 impl Default for Cfg {
     fn default() -> Self {
-        Cfg { enabled: true, theme: "cherokee".into(), vol: 0.7, spatial: true, whoosh: true, intensity: 0.5, inv_lr: false, inv_ud: false }
+        Cfg { enabled: true, theme: "cherokee".into(), vol: 0.7, spatial: true, whoosh: true, intensity: 0.5, tone: 0.35, inv_lr: false, inv_ud: false }
     }
 }
 
@@ -121,6 +134,11 @@ impl Cfg {
             "intensity" | "mouse-whoosh-intensity" => {
                 if let Some(f) = f {
                     self.intensity = f.clamp(0.0, 1.0)
+                }
+            }
+            "tone" | "mouse-whoosh-tone" => {
+                if let Some(f) = f {
+                    self.tone = f.clamp(0.0, 1.0)
                 }
             }
             "invlr" | "invert-lr" => self.inv_lr = b,
@@ -174,17 +192,23 @@ impl Voice {
 pub enum Msg {
     Voice(Voice),
     Ptr { x: f32, y: f32, speed: f32 },
-    Whoosh(f32),
+    Whoosh(f32, f32),
 }
 
-/// Pink-ish air noise through a state-variable band-pass whose gain and
-/// cutoff follow cursor speed (fast attack, ~120 ms release), placed on the
-/// screen triangle at the cursor position.
+/// Soft air: brown/pink noise through a gentle, non-resonant filter (two
+/// cascaded one-pole low-passes at 12 dB/oct plus a one-pole high-pass at
+/// 120 Hz), whose gain and cutoff follow cursor speed (fast attack, ~120 ms
+/// release), placed on the screen triangle at the cursor position. The tone
+/// control (0 = deep velvet air .. 1 = brighter breeze) scales the cutoff.
+/// 0.2.0 used a resonant band-pass on pink/white noise, which sounded like
+/// chalk on a board.
 pub struct Whoosh {
     seed: u32,
-    pk: [f32; 3],
-    low: f32,
-    band: f32,
+    brown: f32,
+    lp1: f32,
+    lp2: f32,
+    hp: f32,
+    pub tone: f32,
     gain: f32,
     target: f32,
     fc: f32,
@@ -201,7 +225,7 @@ pub struct Whoosh {
 
 impl Default for Whoosh {
     fn default() -> Self {
-        Whoosh { seed: 0x9E37_79B9, pk: [0.0; 3], low: 0.0, band: 0.0, gain: 0.0, target: 0.0, fc: 300.0, fct: 300.0, x: 0.0, y: 0.0, tx: 0.0, ty: 0.0, scale: 0.0, last_ptr: 0, ring: [0.0; RING], wp: 0 }
+        Whoosh { seed: 0x9E37_79B9, brown: 0.0, lp1: 0.0, lp2: 0.0, hp: 0.0, tone: 0.35, gain: 0.0, target: 0.0, fc: 300.0, fct: 300.0, x: 0.0, y: 0.0, tx: 0.0, ty: 0.0, scale: 0.0, last_ptr: 0, ring: [0.0; RING], wp: 0 }
     }
 }
 
@@ -226,10 +250,9 @@ impl Whoosh {
         self.seed ^= self.seed >> 17;
         self.seed ^= self.seed << 5;
         let w = (self.seed as f32 / u32::MAX as f32) * 2.0 - 1.0;
-        self.pk[0] = 0.99765 * self.pk[0] + w * 0.0990460;
-        self.pk[1] = 0.96300 * self.pk[1] + w * 0.2965164;
-        self.pk[2] = 0.57000 * self.pk[2] + w * 1.0526913;
-        (self.pk[0] + self.pk[1] + self.pk[2] + w * 0.1848) * 0.25
+        // Leaky integrator: brown noise (-6 dB/oct), naturally soft, no hiss.
+        self.brown = 0.996 * self.brown + w * 0.09;
+        self.brown
     }
     pub fn render(&mut self, out: &mut [f32], clock: u64) {
         if clock.saturating_sub(self.last_ptr) > (0.06 * SR) as u64 {
@@ -238,8 +261,9 @@ impl Whoosh {
         if !self.active() {
             if self.gain != 0.0 {
                 self.gain = 0.0;
-                self.low = 0.0;
-                self.band = 0.0;
+                self.lp1 = 0.0;
+                self.lp2 = 0.0;
+                self.hp = 0.0;
                 self.ring = [0.0; RING];
             }
             return;
@@ -256,12 +280,15 @@ impl Whoosh {
             let c = if self.target > self.gain { att } else { rel };
             self.gain += (self.target - self.gain) * c;
             self.fc += (self.fct * tone - self.fc) * fck;
-            let f = 2.0 * (PI * self.fc.min(9000.0) / SR).sin();
-            let w = self.noise();
-            let high = w - self.low - 1.1 * self.band;
-            self.band += f * high;
-            self.low += f * self.band;
-            self.ring[self.wp] = self.band * self.gain;
+            // Same cutoff curve as before (kinematics untouched), scaled by tone.
+            let fc = (self.fc * tone_mult(self.tone)).clamp(80.0, 9000.0);
+            let a = 1.0 - (-2.0 * PI * fc / SR).exp();
+            let w = self.noise() * 6.0;
+            self.lp1 += (w - self.lp1) * a;
+            self.lp2 += (self.lp1 - self.lp2) * a;
+            self.hp += (self.lp2 - self.hp) * HP_A;
+            let y = (self.lp2 - self.hp) * (fc / 900.0).sqrt();
+            self.ring[self.wp] = y.tanh() * self.gain;
             let rd = |d: usize| self.ring[(self.wp + RING - d) % RING];
             out[i * CH] += rd(g.dl) * g.fl;
             out[i * CH + 1] += rd(g.dr) * g.fr;
@@ -288,7 +315,10 @@ impl Mixer {
                 self.voices.push(v)
             }
             Msg::Ptr { x, y, speed } => self.wh.set_ptr(x, y, speed, self.clock),
-            Msg::Whoosh(s) => self.wh.scale = s,
+            Msg::Whoosh(s, t) => {
+                self.wh.scale = s;
+                self.wh.tone = t;
+            }
         }
     }
     pub fn active(&self) -> bool {
@@ -548,7 +578,7 @@ impl Server {
                 if old != self.cfg.theme {
                     self.cache.clear();
                 }
-                let _ = self.tx.send(Msg::Whoosh(self.cfg.whoosh_scale()));
+                let _ = self.tx.send(Msg::Whoosh(self.cfg.whoosh_scale(), self.cfg.tone));
             }
             _ => {}
         }
@@ -625,7 +655,7 @@ fn main() {
     std::thread::spawn(move || audio_thread(rx));
     let mut cfg = Cfg::default();
     read_gsettings(&mut cfg);
-    let _ = tx.send(Msg::Whoosh(cfg.whoosh_scale()));
+    let _ = tx.send(Msg::Whoosh(cfg.whoosh_scale(), cfg.tone));
     let mut srv = Server { tx, cfg, cache: HashMap::new(), last: None };
     let mut buf = [0u8; 1024];
     loop {
@@ -700,7 +730,7 @@ mod tests {
     #[test]
     fn whoosh_tracks_motion_and_goes_silent() {
         let mut mx = Mixer::default();
-        mx.handle(Msg::Whoosh(1.0));
+        mx.handle(Msg::Whoosh(1.0, 0.35));
         assert_eq!(run(&mut mx, 40).1, 0.0, "hiss with no motion");
         for _ in 0..20 {
             mx.handle(Msg::Ptr { x: -0.8, y: 0.1, speed: 3.0 });
@@ -716,7 +746,7 @@ mod tests {
     #[test]
     fn whoosh_follows_position() {
         let mut mx = Mixer::default();
-        mx.handle(Msg::Whoosh(1.0));
+        mx.handle(Msg::Whoosh(1.0, 0.35));
         let mut buf = vec![0f32; BLOCK * CH];
         let mut ch = [0f32; 3];
         for _ in 0..60 {
@@ -729,6 +759,55 @@ mod tests {
             }
         }
         assert!(ch[2] > 10.0 * (ch[0] + ch[1]), "bottom should be FC: {ch:?}");
+    }
+
+    fn whoosh_spectrum(tone: f32) -> (f32, f32, f32) {
+        // (rms, high-frequency ratio, peak) of the whoosh mono sum at speed 2.
+        let mut mx = Mixer::default();
+        mx.handle(Msg::Whoosh(1.0, tone));
+        let mut buf = vec![0f32; BLOCK * CH];
+        let mut mono = vec![];
+        for b in 0..400 {
+            mx.handle(Msg::Ptr { x: 0.0, y: 1.0, speed: 2.0 });
+            mx.render(&mut buf);
+            if b >= 40 {
+                for i in 0..BLOCK {
+                    mono.push(buf[i * CH] + buf[i * CH + 1] + buf[i * CH + 2]);
+                }
+            }
+        }
+        let rms = (mono.iter().map(|s| s * s).sum::<f32>() / mono.len() as f32).sqrt();
+        let peak = mono.iter().fold(0f32, |m, s| m.max(s.abs()));
+        // first difference emphasises highs: its RMS relative to the signal RMS
+        let d = (mono.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum::<f32>() / mono.len() as f32).sqrt();
+        (rms, d / rms.max(1e-9), peak)
+    }
+
+    #[test]
+    fn whoosh_tone_mapping() {
+        assert!((tone_mult(0.0) - 0.5).abs() < 1e-6);
+        assert!((tone_mult(0.35) - 1.0).abs() < 1e-6);
+        assert!((tone_mult(1.0) - 1.6).abs() < 1e-6);
+        assert!(tone_mult(-3.0) == 0.5 && tone_mult(9.0) == 1.6);
+        let mut c = Cfg::default();
+        assert_eq!(c.tone, 0.35);
+        c.set("mouse-whoosh-tone", "0.8");
+        assert!((c.tone - 0.8).abs() < 1e-6);
+        c.set("tone", "4");
+        assert_eq!(c.tone, 1.0);
+    }
+
+    #[test]
+    fn whoosh_is_soft_and_tone_brightens() {
+        let (r0, h0, p0) = whoosh_spectrum(0.0);
+        let (r1, h1, p1) = whoosh_spectrum(0.35);
+        let (r2, h2, p2) = whoosh_spectrum(1.0);
+        assert!(r0 > 0.001 && r1 > 0.001 && r2 > 0.001, "audible: {r0} {r1} {r2}");
+        assert!(h0 < h1 && h1 < h2, "tone brightens smoothly: {h0} {h1} {h2}");
+        assert!(h2 < 0.6, "never harsh: high ratio {h2}");
+        assert!(p0.max(p1).max(p2) < 1.0);
+        let ratio = [r0, r1, r2];
+        assert!(ratio.iter().cloned().fold(0f32, f32::max) / ratio.iter().cloned().fold(9.0, f32::min) < 2.5, "level stays even: {ratio:?}");
     }
 
     #[test]
