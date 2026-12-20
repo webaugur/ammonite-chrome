@@ -371,8 +371,7 @@ fn set_gnome_accent(gnome_accent: &str) -> bool {
 fn clan_block_bounds(s: &str) -> Option<(usize, usize)> {
     let a = s.find(CLAN_BEGIN)?;
     let e = s[a..].find(CLAN_END)? + a + CLAN_END.len();
-    let e = if s[e..].starts_with('
-') { e + 1 } else { e };
+    let e = if s[e..].starts_with('\n') { e + 1 } else { e };
     Some((a, e))
 }
 
@@ -388,10 +387,7 @@ fn write_clan_css(css: &str) -> std::io::Result<()> {
         None => existing,
     };
     let body = css.trim_end();
-    std::fs::write(&target, format!("{CLAN_BEGIN}
-{body}
-{CLAN_END}
-{rest}"))
+    std::fs::write(&target, format!("{CLAN_BEGIN}\n{body}\n{CLAN_END}\n{rest}"))
 }
 
 fn parse_ptyxis_palette_name(content: &str) -> Option<String> {
@@ -656,7 +652,7 @@ impl Page {
             let esc_name = glib::markup_escape_text(&c.name);
             if let Some(hex) = c.swatch_hex() {
                 title_lbl.set_markup(&format!(
-                    "<span foreground="{hex}">●</span> <b>{esc_name}</b>"
+                    "<span foreground=\"{hex}\">●</span> <b>{esc_name}</b>"
                 ));
             } else {
                 title_lbl.set_markup(&format!("<b>{esc_name}</b>"));
@@ -680,8 +676,7 @@ impl Page {
             };
             if let Some(desc) = &c.description {
                 if !desc.is_empty() {
-                    tip.push('
-');
+                    tip.push('\n');
                     tip.push_str(desc);
                 }
             }
@@ -1030,16 +1025,11 @@ mod tests {
     #[test]
     fn parses_ptyxis_palette_name() {
         assert_eq!(
-            parse_ptyxis_palette_name("[Palette]
-Name=UNIX AT&T
-[Light]
-"),
+            parse_ptyxis_palette_name("[Palette]\nName=UNIX AT&T\n[Light]\n"),
             Some("UNIX AT&T".to_string())
         );
         assert_eq!(
-            parse_ptyxis_palette_name("[Palette]
-Name=Cherokee Wild Potato Clan
-"),
+            parse_ptyxis_palette_name("[Palette]\nName=Cherokee Wild Potato Clan\n"),
             Some("Cherokee Wild Potato Clan".to_string())
         );
     }
