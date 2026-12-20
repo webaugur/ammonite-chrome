@@ -53,3 +53,13 @@ Each Theme Group provides `palette/group.json` (or `group.json` at the group roo
 2. Symlink `/usr/share/icons/Ammonite-<Group>*` -> `/usr/share/ammonite-chrome/clans/<group_id>/icons/Ammonite-<Group>*` (zero file duplication, never touch `hicolor`).
 3. Symlink `/usr/share/backgrounds/ammonite-<group_id>/*.jpg` -> `/usr/share/ammonite-chrome/clans/<group_id>/wallpapers/*.jpg` and `/usr/share/gnome-background-properties/ammonite-<group_id>-wallpapers.xml` so GNOME Settings Appearance lists the wallpapers too.
 4. `ammonite-chrome` discovers the installed Theme Group automatically on startup.
+
+## Light/dark switching (GTK4 / Libadwaita)
+
+Since ammonite-chrome 0.2.7, **Apply Clan** writes one clan block (BEGIN/END ammonite-clan markers)
+at the end of ~/.config/gtk-4.0/gtk.css containing both palettes: the clan's light palette
+plus a :root mirror of its colors as CSS variables, then the dark palette and its :root
+mirror inside a "@media (prefers-color-scheme: dark)" block. GTK 4.22 re-evaluates that media query live when
+GNOME color-scheme changes, so running Libadwaita apps (Ammonite Files, etc.) switch with the wallpaper.
+The block goes last because later :root declarations win, and the ammonite-chrome managed block sets the
+same variables. Applying a preset in ammonite-chrome moves the clan block back to the end.

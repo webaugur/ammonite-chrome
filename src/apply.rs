@@ -170,6 +170,8 @@ pub fn apply_all(paths: &Paths, cfg: &ThemeConfig) -> Result<Vec<String>, String
     let b = write_block(paths, &t4, "gtk-4.0", &css::generate_gtk4(cfg))
         .map_err(|e| format!("Could not write {}: {e}", t4.display()))?;
     notes.push(format!("Wrote {}{}", home_short(&t4), if b.is_some() { " (backup saved)" } else { "" }));
+    // Keep an applied clan's dynamic light/dark block after the ammonite-chrome block.
+    let _ = crate::wallpaper::keep_clan_block_last(&t4);
     if cfg.legacy.sync_gtk3 {
         let t3 = paths.gtk3_css();
         match write_block(paths, &t3, "gtk-3.0", &css::generate_gtk3(cfg)) {

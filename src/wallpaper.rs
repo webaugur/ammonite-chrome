@@ -345,10 +345,6 @@ fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn is_dark() -> bool {
-    gio::Settings::new("org.gnome.desktop.interface").string("color-scheme") == "prefer-dark"
-}
-
 fn is_valid_gnome_accent(name: &str) -> bool {
     VALID_GNOME_ACCENTS.contains(&name)
 }
@@ -375,19 +371,98 @@ fn clan_block_bounds(s: &str) -> Option<(usize, usize)> {
     Some((a, e))
 }
 
-/// Put the clan GTK palette in its own marked block at the top of gtk.css
-/// (before ammonite-chrome's managed block, which is left untouched).
+/// ":root { --name: value; }" mirror of every "@define-color name value;" in a clan palette.
+/// Libadwaita 1.9 paints with the CSS variables, and an earlier ammonite-chrome block sets
+/// them in ":root", so @define-color alone never reaches GTK4/Libadwaita windows.
+fn root_vars_from_defines(css: &str, indent: &str) -> String {
+    let mut out = format!("{indent}:root {{\n");
+    for line in css.lines() {
+        let t = line.trim();
+        let Some(rest) = t.strip_prefix("@define-color") else { continue };
+        let Some(rest) = rest.strip_suffix(';') else { continue };
+        let mut it = rest.split_whitespace();
+        let (Some(name), Some(_)) = (it.next(), it.next()) else { continue };
+        let value = rest.trim_start()[name.len()..].trim();
+        if name.is_empty() || value.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            continue;
+        }
+        out += &format!("{indent}  --{}: {value};\n", name.replace('_', "-"));
+    }
+    out += &format!("{indent}}}\n");
+    out
+}
+
+/// Dynamic clan block body: the light palette (named colors + :root variables), then the
+/// dark palette inside "@media (prefers-color-scheme: dark)". GTK 4.22 re-evaluates that
+/// media query live when GNOME color-scheme changes, so running apps switch too.
+pub fn dynamic_clan_css(light: &str, dark: &str) -> String {
+    let light = light.trim_end();
+    let dark = dark.trim_end();
+    let mut s = String::new();
+    s += "/* Light palette (also the fallback when the desktop is in light mode) */\n";
+    s += light;
+    s += "\n";
+    s += &root_vars_from_defines(light, "");
+    s += "\n/* Dark palette: follows GNOME Settings > Appearance (color-scheme prefer-dark) */\n";
+    s += "@media (prefers-color-scheme: dark) {\n";
+    for line in dark.lines() {
+        if line.trim().is_empty() {
+            s += "\n";
+        } else {
+            s += &format!("  {line}\n");
+        }
+    }
+    s += &root_vars_from_defines(dark, "  ");
+    s += "}\n";
+    s
+}
+
+/// Remove the clan block (wherever it is) from s, returning (rest, removed_block).
+fn take_clan_block(s: &str) -> (String, Option<String>) {
+    match clan_block_bounds(s) {
+        Some((a, e)) => (format!("{}{}", &s[..a], &s[e..]), Some(s[a..e].to_string())),
+        None => (s.to_string(), None),
+    }
+}
+
+/// Put the clan GTK palette in its own marked block at the END of gtk.css, after the
+/// ammonite-chrome managed block. Later rules win for :root variables, so a clan block
+/// placed before the ammonite-chrome block would be overridden by it.
 fn write_clan_css(css: &str) -> std::io::Result<()> {
     let dir = glib::user_config_dir().join("gtk-4.0");
     std::fs::create_dir_all(&dir)?;
     let target = dir.join("gtk.css");
     let existing = std::fs::read_to_string(&target).unwrap_or_default();
-    let rest = match clan_block_bounds(&existing) {
-        Some((a, e)) => format!("{}{}", &existing[..a], &existing[e..]),
-        None => existing,
-    };
+    std::fs::write(&target, place_clan_block(&existing, css))
+}
+
+/// gtk.css text with the clan block (re)written at the end; everything else untouched.
+pub fn place_clan_block(existing: &str, css: &str) -> String {
+    let (mut rest, _) = take_clan_block(existing);
+    if !rest.is_empty() && !rest.ends_with('\n') {
+        rest.push('\n');
+    }
     let body = css.trim_end();
-    std::fs::write(&target, format!("{CLAN_BEGIN}\n{body}\n{CLAN_END}\n{rest}"))
+    format!("{rest}{CLAN_BEGIN}\n{body}\n{CLAN_END}\n")
+}
+
+/// After ammonite-chrome writes/replaces its own block (a first Apply appends it at the
+/// end), move an existing clan block back to the end so the clan keeps winning.
+pub fn keep_clan_block_last(target: &std::path::Path) -> std::io::Result<()> {
+    let Ok(existing) = std::fs::read_to_string(target) else { return Ok(()) };
+    let (rest, Some(block)) = take_clan_block(&existing) else { return Ok(()) };
+    if existing.ends_with(&block) {
+        return Ok(());
+    }
+    let mut out = rest;
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out += &block;
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    std::fs::write(target, out)
 }
 
 fn parse_ptyxis_palette_name(content: &str) -> Option<String> {
@@ -532,23 +607,27 @@ pub fn apply_clan_def(group: &ThemeGroup, clan: &ClanDef) -> Result<String, Stri
         }
     }
 
-    // GTK palette (libadwaita named colors), light or dark to match the color scheme.
-    let dark = is_dark();
-    let gtk_rel = if dark { &clan.gtk_dark } else { &clan.gtk_light };
-    let variant = if dark { "dark" } else { "light" };
-    let gtk_extra = [PathBuf::from(format!(
-        "/usr/share/ammonite-{}/palette/gtk/{}-{variant}.css",
-        group.id, clan.id
-    ))];
-    match resolve_group_file(group, gtk_rel, &gtk_extra) {
-        Some(p) => match std::fs::read_to_string(&p)
-            .map_err(|e| e.to_string())
-            .and_then(|c| write_clan_css(&c).map_err(|e| e.to_string()))
-        {
-            Ok(()) => done.push("GTK palette".into()),
-            Err(e) => return Err(format!("Could not write GTK palette: {e}")),
-        },
-        None => skipped.push("GTK palette".into()),
+    // GTK palette (libadwaita named colors + :root variables): write BOTH light and dark,
+    // dark inside @media (prefers-color-scheme: dark), so toggling GNOME light/dark switches
+    // GTK4/Libadwaita apps live, like the wallpaper does.
+    let resolve_variant = |rel: &str, variant: &str| {
+        let extra = [PathBuf::from(format!(
+            "/usr/share/ammonite-{}/palette/gtk/{}-{variant}.css",
+            group.id, clan.id
+        ))];
+        resolve_group_file(group, rel, &extra).and_then(|p| std::fs::read_to_string(&p).ok())
+    };
+    match (resolve_variant(&clan.gtk_light, "light"), resolve_variant(&clan.gtk_dark, "dark")) {
+        (None, None) => skipped.push("GTK palette".into()),
+        (l, d) => {
+            // If one variant is missing, use the other for both (still static, but valid).
+            let light = l.clone().or_else(|| d.clone()).unwrap_or_default();
+            let dark = d.or(l).unwrap_or_default();
+            match write_clan_css(&dynamic_clan_css(&light, &dark)) {
+                Ok(()) => done.push("GTK palette (light + dark)".into()),
+                Err(e) => return Err(format!("Could not write GTK palette: {e}")),
+            }
+        }
     }
 
     // Ptyxis palette: install .palette file into user's palette folder and select by Name=.
@@ -1048,5 +1127,36 @@ mod tests {
         assert_eq!(grp.id, "cherokee");
         assert_eq!(grp.clans.len(), 7);
         assert_eq!(grp.default_clan.as_deref(), Some("wildpotato"));
+    }
+
+    #[test]
+    fn dynamic_clan_css_has_light_then_dark_media_with_root_vars() {
+        let light = "/* L */\n@define-color window_bg_color #F7F5EA;\n@define-color accent_color #2E8B8B;\n";
+        let dark = "/* D */\n@define-color window_bg_color #12191A;\n@define-color accent_color #5AC4C4;\n";
+        let css = dynamic_clan_css(light, dark);
+        let m = css.find("@media (prefers-color-scheme: dark)").expect("dark media query");
+        let (l, d) = css.split_at(m);
+        assert!(l.contains("@define-color window_bg_color #F7F5EA;"));
+        assert!(l.contains("--window-bg-color: #F7F5EA;"));
+        assert!(l.contains("--accent-color: #2E8B8B;"));
+        assert!(!l.contains("#12191A"));
+        assert!(d.contains("  @define-color window_bg_color #12191A;"));
+        assert!(d.contains("--window-bg-color: #12191A;"));
+        assert!(d.contains("--accent-color: #5AC4C4;"));
+        assert!(css.trim_end().ends_with('}'));
+    }
+
+    #[test]
+    fn clan_block_goes_last_and_replaces_old_top_block() {
+        let chrome = "/* BEGIN ammonite-chrome */\n:root { --window-bg-color: #242424; }\n/* END ammonite-chrome */\n";
+        let old = format!("/* BEGIN ammonite-clan */\nold light only\n/* END ammonite-clan */\n{chrome}/* my css */\n");
+        let out = place_clan_block(&old, "new dynamic");
+        assert_eq!(out.matches("BEGIN ammonite-clan").count(), 1);
+        assert!(!out.contains("old light only"));
+        assert!(out.find("END ammonite-chrome").unwrap() < out.find("BEGIN ammonite-clan").unwrap());
+        assert!(out.contains("/* my css */"));
+        assert!(out.ends_with("/* END ammonite-clan */\n"));
+        // idempotent
+        assert_eq!(place_clan_block(&out, "new dynamic"), out);
     }
 }
