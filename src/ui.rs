@@ -1575,17 +1575,11 @@ pub fn build(app: &adw::Application, opts: &Options) {
     *st.window.borrow_mut() = Some(window.clone());
     window.set_icon_name(Some("com.webaugur.AmmoniteChrome"));
 
-    st.on_change(|cfg| {
-        let sm = adw::StyleManager::default();
-        let want = match cfg.gnome.color_scheme.as_deref() {
-            Some("prefer-dark") => adw::ColorScheme::ForceDark,
-            Some(_) => adw::ColorScheme::ForceLight,
-            None => adw::ColorScheme::Default,
-        };
-        if sm.color_scheme() != want {
-            sm.set_color_scheme(want);
-        }
-    });
+    // The editor window follows the desktop's light/dark setting like every other app.
+    // (It used to force its own color scheme from the edited config's GNOME color-scheme,
+    // which pinned the window light/dark and ignored Display Mode toggles.) The Live
+    // Preview keeps showing the edited palette through its own scoped .ac-preview CSS.
+    adw::StyleManager::default().set_color_scheme(adw::ColorScheme::Default);
 
     let stack = gtk::Stack::new();
     stack.set_transition_type(gtk::StackTransitionType::Crossfade);
