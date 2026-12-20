@@ -425,6 +425,31 @@ fn take_clan_block(s: &str) -> (String, Option<String>) {
     }
 }
 
+/// gtk-3.0/gtk.css text without any ammonite-chrome or ammonite-clan marker blocks.
+pub fn strip_gtk3_blocks(s: &str) -> String {
+    let mut out = s.to_string();
+    loop {
+        let next = crate::css::remove_block(&out);
+        let (next, _) = take_clan_block(&next);
+        if next == out {
+            return out;
+        }
+        out = next;
+    }
+}
+
+/// Strip static managed blocks from ~/.config/gtk-3.0/gtk.css. Returns true if changed.
+fn clear_gtk3_static_blocks() -> std::io::Result<bool> {
+    let target = glib::user_config_dir().join("gtk-3.0").join("gtk.css");
+    let Ok(existing) = std::fs::read_to_string(&target) else { return Ok(false) };
+    let out = strip_gtk3_blocks(&existing);
+    if out == existing {
+        return Ok(false);
+    }
+    std::fs::write(&target, out)?;
+    Ok(true)
+}
+
 /// Put the clan GTK palette in its own marked block at the END of gtk.css, after the
 /// ammonite-chrome managed block. Later rules win for :root variables, so a clan block
 /// placed before the ammonite-chrome block would be overridden by it.
@@ -628,6 +653,14 @@ pub fn apply_clan_def(group: &ThemeGroup, clan: &ClanDef) -> Result<String, Stri
                 Err(e) => return Err(format!("Could not write GTK palette: {e}")),
             }
         }
+    }
+
+    // Legacy GTK3 apps: remove static ammonite-chrome / ammonite-clan marker blocks from
+    // ~/.config/gtk-3.0/gtk.css so GTK3 follows org.gnome.desktop.interface gtk-theme
+    // (Adwaita <-> Adwaita-dark), which ammonite-top-menubar keeps in sync with Light/Dark.
+    // User CSS outside the markers is preserved.
+    if clear_gtk3_static_blocks().unwrap_or(false) {
+        done.push("GTK3 static theme blocks cleared".into());
     }
 
     // Ptyxis palette: install .palette file into user's palette folder and select by Name=.
@@ -1158,5 +1191,13 @@ mod tests {
         assert!(out.ends_with("/* END ammonite-clan */\n"));
         // idempotent
         assert_eq!(place_clan_block(&out, "new dynamic"), out);
+    }
+    #[test]
+    fn gtk3_strip_removes_managed_blocks_and_keeps_user_css() {
+        let s = "/* user top */\n/* BEGIN ammonite-chrome */\n@import url(\"yaru-dark.css\");\n/* END ammonite-chrome */\n/* BEGIN ammonite-clan */\n@define-color x #000;\n/* END ammonite-clan */\n/* user bottom */\n";
+        let out = strip_gtk3_blocks(s);
+        assert_eq!(out, "/* user top */\n/* user bottom */\n");
+        assert_eq!(strip_gtk3_blocks(&out), out);
+        assert_eq!(strip_gtk3_blocks("/* only user */\n"), "/* only user */\n");
     }
 }
