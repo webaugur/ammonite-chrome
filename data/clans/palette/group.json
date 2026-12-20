@@ -1,0 +1,143 @@
+{
+  "id": "cherokee",
+  "name": "Cherokee",
+  "title": "Ammonite Cherokee Seven Clans",
+  "default_clan": "wildpotato",
+  "description": "The seven traditional Cherokee clans paired with warm earth-tone light and dark wallpapers, beveled folder icons, libadwaita palettes, and Ptyxis terminal palettes.",
+  "base_icon_theme": "Ammonite-Cherokee",
+  "clans": [
+    {
+      "id": "wolf",
+      "name": "Wolf",
+      "icon_suffix": "Wolf",
+      "icon_theme": "Ammonite-Cherokee-Wolf",
+      "role": "Protectors of the people and the largest clan; War Chiefs came from this clan.",
+      "short": "Protectors · War Chiefs",
+      "accent_color": {
+        "gnome": "red",
+        "hex": "#B22A2A"
+      },
+      "color": "#B22A2A",
+      "description": "Aniwaya (ᎠᏂᏩᏯ) · Red · Hickory",
+      "wallpaper_light": "wallpapers/wolf-light.jpg",
+      "wallpaper_dark": "wallpapers/wolf-dark.jpg",
+      "gtk_light": "palette/gtk/wolf-light.css",
+      "gtk_dark": "palette/gtk/wolf-dark.css",
+      "ptyxis_palette": "palette/ptyxis/Cherokee-wolf.palette"
+    },
+    {
+      "id": "paint",
+      "name": "Paint",
+      "icon_suffix": "Paint",
+      "icon_theme": "Ammonite-Cherokee-Paint",
+      "role": "Prominent medicine people (healers and wise men).",
+      "short": "Medicine people · Healers",
+      "accent_color": {
+        "gnome": "slate",
+        "hex": "#5F5A53"
+      },
+      "color": "#EEEAE1",
+      "description": "Aniwodi (ᎠᏂᏬᏗ) · White · Locust",
+      "wallpaper_light": "wallpapers/paint-light.jpg",
+      "wallpaper_dark": "wallpapers/paint-dark.jpg",
+      "gtk_light": "palette/gtk/paint-light.css",
+      "gtk_dark": "palette/gtk/paint-dark.css",
+      "ptyxis_palette": "palette/ptyxis/Cherokee-paint.palette"
+    },
+    {
+      "id": "deer",
+      "name": "Deer",
+      "icon_suffix": "Deer",
+      "icon_theme": "Ammonite-Cherokee-Deer",
+      "role": "Fast runners, hunters, and earthly messengers between villages.",
+      "short": "Runners · Hunters · Messengers",
+      "accent_color": {
+        "gnome": "orange",
+        "hex": "#7B4F2C"
+      },
+      "color": "#7B4F2C",
+      "description": "Aniawi (ᎠᏂᎠᏫ) · Brown · Oak",
+      "wallpaper_light": "wallpapers/deer-light.jpg",
+      "wallpaper_dark": "wallpapers/deer-dark.jpg",
+      "gtk_light": "palette/gtk/deer-light.css",
+      "gtk_dark": "palette/gtk/deer-dark.css",
+      "ptyxis_palette": "palette/ptyxis/Cherokee-deer.palette"
+    },
+    {
+      "id": "bird",
+      "name": "Bird",
+      "icon_suffix": "Bird",
+      "icon_theme": "Ammonite-Cherokee-Bird",
+      "role": "Spiritual messengers between earth and Heaven; keepers of the birds.",
+      "short": "Spiritual messengers · Keepers of birds",
+      "accent_color": {
+        "gnome": "purple",
+        "hex": "#6A3E9E"
+      },
+      "color": "#6A3E9E",
+      "description": "Anitsiskwa (ᎠᏂᏥᏍᏆ) · Purple · Maple",
+      "wallpaper_light": "wallpapers/bird-light.jpg",
+      "wallpaper_dark": "wallpapers/bird-dark.jpg",
+      "gtk_light": "palette/gtk/bird-light.css",
+      "gtk_dark": "palette/gtk/bird-dark.css",
+      "ptyxis_palette": "palette/ptyxis/Cherokee-bird.palette"
+    },
+    {
+      "id": "longhair",
+      "name": "Long Hair",
+      "icon_suffix": "LongHair",
+      "icon_theme": "Ammonite-Cherokee-LongHair",
+      "role": "Teachers, keepers of tradition, and Peace Chiefs.",
+      "short": "Teachers · Peace Chiefs",
+      "accent_color": {
+        "gnome": "yellow",
+        "hex": "#C49A2B"
+      },
+      "color": "#C49A2B",
+      "description": "Anigilohi (ᎠᏂᎩᎶᎯ) · Yellow · Beech",
+      "wallpaper_light": "wallpapers/longhair-light.jpg",
+      "wallpaper_dark": "wallpapers/longhair-dark.jpg",
+      "gtk_light": "palette/gtk/longhair-light.css",
+      "gtk_dark": "palette/gtk/longhair-dark.css",
+      "ptyxis_palette": "palette/ptyxis/Cherokee-longhair.palette"
+    },
+    {
+      "id": "blue",
+      "name": "Blue",
+      "icon_suffix": "Blue",
+      "icon_theme": "Ammonite-Cherokee-Blue",
+      "role": "Keepers of children's medicine and stewards of healing plants.",
+      "short": "Children's medicine · Healers",
+      "accent_color": {
+        "gnome": "blue",
+        "hex": "#2A55A0"
+      },
+      "color": "#2A55A0",
+      "description": "Anisahoni (ᎠᏂᏌᎰᏂ) · Blue · Ash",
+      "wallpaper_light": "wallpapers/blue-light.jpg",
+      "wallpaper_dark": "wallpapers/blue-dark.jpg",
+      "gtk_light": "palette/gtk/blue-light.css",
+      "gtk_dark": "palette/gtk/blue-dark.css",
+      "ptyxis_palette": "palette/ptyxis/Cherokee-blue.palette"
+    },
+    {
+      "id": "wildpotato",
+      "name": "Wild Potato",
+      "icon_suffix": "WildPotato",
+      "icon_theme": "Ammonite-Cherokee-WildPotato",
+      "role": "Keepers of the land, farmers, and gatherers who sustained the people.",
+      "short": "Keepers of the land · Gatherers",
+      "accent_color": {
+        "gnome": "green",
+        "hex": "#3E7F3A"
+      },
+      "color": "#3E7F3A",
+      "description": "Anigatogewi (ᎠᏂᎦᏙᎨᏫ) · Green · Pine",
+      "wallpaper_light": "wallpapers/wildpotato-light.jpg",
+      "wallpaper_dark": "wallpapers/wildpotato-dark.jpg",
+      "gtk_light": "palette/gtk/wildpotato-light.css",
+      "gtk_dark": "palette/gtk/wildpotato-dark.css",
+      "ptyxis_palette": "palette/ptyxis/Cherokee-wildpotato.palette"
+    }
+  ]
+}

@@ -1,18 +1,21 @@
-//! Wallpaper page: Seven Clans chooser (wallpaper light/dark, icon theme,
-//! GTK palette, Ptyxis palette), a thumbnail grid of installed and bundled
-//! wallpapers, and "Add/Load custom wallpaper...". Changes apply immediately
-//! and are not part of the theme Apply flow. No list is rebuilt on click, so
-//! nothing scrolls or moves by itself.
+//! Wallpaper page: dynamic Theme Group -> Clans (with roles) chooser
+//! (wallpaper light/dark, icon theme, GNOME accent color, GTK palette, Ptyxis palette),
+//! a thumbnail grid of installed and bundled wallpapers, and "Add/Load custom wallpaper...".
+//! Changes apply immediately and are not part of the theme Apply flow.
+//! Clicking a wallpaper does not rebuild the list, so nothing scrolls or moves by itself.
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
+use serde::Deserialize;
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 type Toast = Rc<dyn Fn(&str)>;
 type Assets = Rc<dyn Fn() -> Vec<(String, Vec<u8>)>>;
 
-/// (id, English name, icon theme directory suffix)
+/// Legacy Cherokee tuple list kept for backward-compatible fallback when no
+/// group.json is found on disk: (id, English name, icon theme directory suffix).
 pub const CLANS: &[(&str, &str, &str)] = &[
     ("wolf", "Wolf", "Wolf"),
     ("paint", "Paint", "Paint"),
@@ -23,12 +26,97 @@ pub const CLANS: &[(&str, &str, &str)] = &[
     ("wildpotato", "Wild Potato", "WildPotato"),
 ];
 
+const VALID_GNOME_ACCENTS: &[&str] = &[
+    "blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "slate",
+];
+
 const EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "svg"];
 const CLAN_BEGIN: &str = "/* BEGIN ammonite-clan */";
 const CLAN_END: &str = "/* END ammonite-clan */";
 const CSS: &str = ".wp-thumb { padding: 3px; border-radius: 8px; border: 3px solid transparent; background: none; }
 .wp-current { border-color: @accent_bg_color; }
-.wp-thumb picture { border-radius: 5px; }";
+.wp-thumb picture { border-radius: 5px; }
+.clan-card { padding: 8px 10px; }
+.clan-role { font-size: 0.85em; opacity: 0.78; }";
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AccentColor {
+    pub gnome: String,
+    #[serde(default)]
+    pub hex: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ClanDef {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub icon_suffix: String,
+    #[serde(default)]
+    pub icon_theme: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub short: String,
+    #[serde(default)]
+    pub accent_color: Option<AccentColor>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub wallpaper_light: String,
+    #[serde(default)]
+    pub wallpaper_dark: String,
+    #[serde(default)]
+    pub gtk_light: String,
+    #[serde(default)]
+    pub gtk_dark: String,
+    #[serde(default)]
+    pub ptyxis_palette: String,
+}
+
+impl ClanDef {
+    pub fn short_role(&self) -> &str {
+        if !self.short.is_empty() {
+            &self.short
+        } else {
+            &self.role
+        }
+    }
+
+    pub fn swatch_hex(&self) -> Option<&str> {
+        self.color
+            .as_deref()
+            .or_else(|| self.accent_color.as_ref().and_then(|a| a.hex.as_deref()))
+            .filter(|h| h.starts_with('#') && (h.len() == 4 || h.len() == 7))
+    }
+
+    pub fn resolved_icon_theme(&self, group: &ThemeGroup) -> String {
+        if !self.icon_theme.is_empty() {
+            self.icon_theme.clone()
+        } else {
+            format!("{}-{}", group.base_icon_theme, self.icon_suffix)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ThemeGroup {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub default_clan: Option<String>,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub base_icon_theme: String,
+    pub clans: Vec<ClanDef>,
+    #[serde(skip)]
+    pub root_dir: PathBuf,
+}
 
 fn home_data() -> PathBuf {
     glib::user_data_dir()
@@ -59,18 +147,160 @@ fn scan(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Where a clan file lives: installed system copy first, then the copy shipped
-/// with ammonite-chrome, then the Live ISO source tree.
-fn clan_file(rel: &str, installed: &[&str]) -> Option<PathBuf> {
-    let mut cands: Vec<PathBuf> = installed.iter().map(PathBuf::from).collect();
-    cands.push(PathBuf::from("/usr/share/ammonite-chrome/clans").join(rel));
-    cands.push(glib::home_dir().join("Documents/Grok_Automation/ammonite-live/assets/cherokee-themes").join(rel));
-    cands.into_iter().find(|p| p.is_file())
+fn load_group_from_dir(dir: &Path) -> Option<ThemeGroup> {
+    let candidates = [dir.join("palette/group.json"), dir.join("group.json")];
+    let manifest = candidates.into_iter().find(|p| p.is_file())?;
+    let raw = std::fs::read_to_string(&manifest).ok()?;
+    let mut grp: ThemeGroup = serde_json::from_str(&raw).ok()?;
+    if grp.clans.is_empty() {
+        return None;
+    }
+    grp.root_dir = dir.to_path_buf();
+    if grp.title.is_empty() {
+        grp.title = format!("Ammonite {} Clans", grp.name);
+    }
+    Some(grp)
 }
 
-fn clan_wallpaper(id: &str, dark: bool) -> Option<PathBuf> {
-    let name = format!("{id}-{}.jpg", if dark { "dark" } else { "light" });
-    clan_file(&format!("wallpapers/{name}"), &[&format!("/usr/share/backgrounds/ammonite-cherokee/{name}")])
+fn fallback_cherokee_group() -> ThemeGroup {
+    let root = [
+        PathBuf::from("/usr/share/ammonite-chrome/clans"),
+        glib::home_dir().join("Documents/Grok_Automation/ammonite-live/assets/cherokee-themes"),
+    ]
+    .into_iter()
+    .find(|p| p.is_dir())
+    .unwrap_or_else(|| PathBuf::from("/usr/share/ammonite-chrome/clans"));
+
+    let accents = [
+        ("wolf", "red", "#B22A2A", "Protectors · War Chiefs"),
+        ("paint", "slate", "#5F5A53", "Medicine people · Healers"),
+        ("deer", "orange", "#7B4F2C", "Runners · Hunters · Messengers"),
+        ("bird", "purple", "#6A3E9E", "Spiritual messengers · Keepers of birds"),
+        ("longhair", "yellow", "#C49A2B", "Teachers · Peace Chiefs"),
+        ("blue", "blue", "#2A55A0", "Children's medicine · Healers"),
+        ("wildpotato", "green", "#3E7F3A", "Keepers of the land · Gatherers"),
+    ];
+    let clans = CLANS
+        .iter()
+        .map(|(id, name, suffix)| {
+            let (gnome, hex, short) = accents
+                .iter()
+                .find(|a| a.0 == *id)
+                .map(|a| (a.1, a.2, a.3))
+                .unwrap_or(("blue", "#3584e4", ""));
+            ClanDef {
+                id: (*id).into(),
+                name: (*name).into(),
+                icon_suffix: (*suffix).into(),
+                icon_theme: format!("Ammonite-Cherokee-{suffix}"),
+                role: short.into(),
+                short: short.into(),
+                accent_color: Some(AccentColor {
+                    gnome: gnome.into(),
+                    hex: Some(hex.into()),
+                }),
+                color: Some(hex.into()),
+                description: None,
+                wallpaper_light: format!("wallpapers/{id}-light.jpg"),
+                wallpaper_dark: format!("wallpapers/{id}-dark.jpg"),
+                gtk_light: format!("palette/gtk/{id}-light.css"),
+                gtk_dark: format!("palette/gtk/{id}-dark.css"),
+                ptyxis_palette: format!("palette/ptyxis/Cherokee-{id}.palette"),
+            }
+        })
+        .collect();
+
+    ThemeGroup {
+        id: "cherokee".into(),
+        name: "Cherokee".into(),
+        title: "Ammonite Cherokee Seven Clans".into(),
+        default_clan: Some("wildpotato".into()),
+        description: "The seven traditional Cherokee clans.".into(),
+        base_icon_theme: "Ammonite-Cherokee".into(),
+        clans,
+        root_dir: root,
+    }
+}
+
+/// Discover all installed Theme Groups from system and user directories.
+pub fn discover_theme_groups() -> Vec<ThemeGroup> {
+    let mut bases = vec![
+        PathBuf::from("/usr/share/ammonite-chrome/clans"),
+        home_data().join("ammonite-chrome/clans"),
+    ];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dev_clans) = exe
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .map(|p| p.join("data/clans"))
+        {
+            if dev_clans.is_dir() {
+                bases.push(dev_clans);
+            }
+        }
+    }
+
+    let mut groups: Vec<ThemeGroup> = vec![];
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for base in bases {
+        if !base.is_dir() {
+            continue;
+        }
+        // Check group manifest directly at base (legacy Cherokee root layout).
+        if let Some(g) = load_group_from_dir(&base) {
+            if seen.insert(g.id.clone()) {
+                groups.push(g);
+            }
+        }
+        // Scan immediate subdirectories for modular Theme Groups (e.g. clans/unix/).
+        if let Ok(rd) = std::fs::read_dir(&base) {
+            let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+            dirs.sort();
+            for sub in dirs {
+                if let Some(g) = load_group_from_dir(&sub) {
+                    if seen.insert(g.id.clone()) {
+                        groups.push(g);
+                    }
+                }
+            }
+        }
+    }
+
+    if !seen.contains("cherokee") {
+        groups.push(fallback_cherokee_group());
+    }
+
+    groups.sort_by(|a, b| {
+        let rank = |id: &str| match id {
+            "cherokee" => 0u8,
+            "unix" => 1u8,
+            _ => 2u8,
+        };
+        rank(&a.id).cmp(&rank(&b.id)).then_with(|| a.name.cmp(&b.name))
+    });
+    groups
+}
+
+fn resolve_group_file(group: &ThemeGroup, rel: &str, extra: &[PathBuf]) -> Option<PathBuf> {
+    if !rel.is_empty() {
+        let p = group.root_dir.join(rel);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    extra.iter().find(|p| p.is_file()).cloned()
+}
+
+fn clan_wallpaper(group: &ThemeGroup, clan: &ClanDef, dark: bool) -> Option<PathBuf> {
+    let rel = if dark { &clan.wallpaper_dark } else { &clan.wallpaper_light };
+    let fallback_name = format!("{}-{}.jpg", clan.id, if dark { "dark" } else { "light" });
+    let extra = [
+        PathBuf::from(format!("/usr/share/backgrounds/ammonite-{}/{fallback_name}", group.id)),
+        PathBuf::from("/usr/share/ammonite-chrome/clans").join(rel),
+    ];
+    resolve_group_file(group, rel, &extra)
 }
 
 fn uri(p: &Path) -> String {
@@ -119,10 +349,30 @@ fn is_dark() -> bool {
     gio::Settings::new("org.gnome.desktop.interface").string("color-scheme") == "prefer-dark"
 }
 
+fn is_valid_gnome_accent(name: &str) -> bool {
+    VALID_GNOME_ACCENTS.contains(&name)
+}
+
+fn set_gnome_accent(gnome_accent: &str) -> bool {
+    if !is_valid_gnome_accent(gnome_accent) {
+        return false;
+    }
+    let Some(schema) = gio::SettingsSchemaSource::default().and_then(|s| s.lookup("org.gnome.desktop.interface", true)) else {
+        return false;
+    };
+    if !schema.has_key("accent-color") {
+        return false;
+    }
+    gio::Settings::new("org.gnome.desktop.interface")
+        .set_string("accent-color", gnome_accent)
+        .is_ok()
+}
+
 fn clan_block_bounds(s: &str) -> Option<(usize, usize)> {
     let a = s.find(CLAN_BEGIN)?;
     let e = s[a..].find(CLAN_END)? + a + CLAN_END.len();
-    let e = if s[e..].starts_with('\n') { e + 1 } else { e };
+    let e = if s[e..].starts_with('
+') { e + 1 } else { e };
     Some((a, e))
 }
 
@@ -138,12 +388,38 @@ fn write_clan_css(css: &str) -> std::io::Result<()> {
         None => existing,
     };
     let body = css.trim_end();
-    std::fs::write(&target, format!("{CLAN_BEGIN}\n{body}\n{CLAN_END}\n{rest}"))
+    std::fs::write(&target, format!("{CLAN_BEGIN}
+{body}
+{CLAN_END}
+{rest}"))
 }
 
-fn ptyxis_palette_name(id: &str) -> String {
-    let name = CLANS.iter().find(|c| c.0 == id).map(|c| c.1).unwrap_or(id);
-    format!("Cherokee {name} Clan")
+fn parse_ptyxis_palette_name(content: &str) -> Option<String> {
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Name=") {
+            let name = rest.trim();
+            if !name.is_empty() {
+                return Some(name.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn ptyxis_palette_name(group: &ThemeGroup, clan: &ClanDef, palette_path: Option<&Path>) -> String {
+    if let Some(p) = palette_path {
+        if let Ok(text) = std::fs::read_to_string(p) {
+            if let Some(name) = parse_ptyxis_palette_name(&text) {
+                return name;
+            }
+        }
+    }
+    if group.id == "cherokee" {
+        format!("Cherokee {} Clan", clan.name)
+    } else {
+        format!("{} {}", group.name, clan.name)
+    }
 }
 
 fn set_ptyxis_palette(name: &str) -> bool {
@@ -175,92 +451,139 @@ fn current_ptyxis_palette() -> Option<String> {
     Some(gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, Some(&path)).string("palette").to_string())
 }
 
-/// Active clan: from the Ptyxis palette if it names a clan, else from the wallpaper file name.
-pub fn current_clan() -> Option<&'static str> {
+/// Active (group_id, clan_id): from Ptyxis palette if it matches a clan, else from wallpaper paths.
+pub fn current_clan(groups: &[ThemeGroup]) -> Option<(String, String)> {
     if let Some(p) = current_ptyxis_palette() {
-        for (id, name, _) in CLANS {
-            if p == format!("Cherokee {name} Clan") {
-                return Some(id);
+        for g in groups {
+            for c in &g.clans {
+                let pal_src = resolve_group_file(g, &c.ptyxis_palette, &[]);
+                if p == ptyxis_palette_name(g, c, pal_src.as_deref()) {
+                    return Some((g.id.clone(), c.id.clone()));
+                }
             }
         }
     }
     let (l, d) = current_paths();
-    for p in [d, l].into_iter().flatten() {
-        let f = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        for (id, _, _) in CLANS {
-            if f == format!("{id}-light.jpg") || f == format!("{id}-dark.jpg") {
-                return Some(id);
+    for cur in [d, l].into_iter().flatten() {
+        for g in groups {
+            for c in &g.clans {
+                if let Some(wl) = clan_wallpaper(g, c, false) {
+                    if same(&cur, &wl) {
+                        return Some((g.id.clone(), c.id.clone()));
+                    }
+                }
+                if let Some(wd) = clan_wallpaper(g, c, true) {
+                    if same(&cur, &wd) {
+                        return Some((g.id.clone(), c.id.clone()));
+                    }
+                }
             }
         }
     }
     None
 }
 
-/// Apply a clan. Returns a short summary of what was set.
-pub fn apply_clan(id: &str) -> Result<String, String> {
-    let (_, name, icon_suffix) = *CLANS.iter().find(|c| c.0 == id).ok_or("unknown clan")?;
+/// Apply a clan from a Theme Group. Returns a short summary of what was set.
+pub fn apply_clan_def(group: &ThemeGroup, clan: &ClanDef) -> Result<String, String> {
     let mut done: Vec<String> = vec![];
     let mut skipped: Vec<String> = vec![];
 
-    match (clan_wallpaper(id, false), clan_wallpaper(id, true)) {
+    match (clan_wallpaper(group, clan, false), clan_wallpaper(group, clan, true)) {
         (Some(l), Some(d)) => {
             set_background(&l, &d)?;
             done.push("wallpaper".into());
         }
-        _ => return Err(format!("Wallpapers for the {name} Clan were not found")),
+        _ => return Err(format!("Wallpapers for {} · {} were not found", group.name, clan.name)),
     }
 
-    // Icon theme: use it if installed, otherwise install the shipped copy for this user.
-    let icon = format!("Ammonite-Cherokee-{icon_suffix}");
+    // Icon theme: use installed copy if present, otherwise copy from the Theme Group directory.
+    let icon = clan.resolved_icon_theme(group);
     let sys = PathBuf::from("/usr/share/icons").join(&icon);
     let usr = home_data().join("icons").join(&icon);
     let have_icon = if sys.join("index.theme").is_file() || usr.join("index.theme").is_file() {
         true
-    } else if let Some(src) = clan_file(&format!("icons/{icon}/index.theme"), &[]) {
-        copy_dir(src.parent().unwrap(), &usr).is_ok()
-            && clan_file("icons/Ammonite-Cherokee/index.theme", &["/usr/share/icons/Ammonite-Cherokee/index.theme"])
-                .map(|base| {
-                    let bdst = home_data().join("icons/Ammonite-Cherokee");
-                    Path::new("/usr/share/icons/Ammonite-Cherokee/index.theme").is_file()
-                        || bdst.join("index.theme").is_file()
-                        || copy_dir(base.parent().unwrap(), &bdst).is_ok()
-                })
-                .unwrap_or(true)
+    } else if let Some(src) = resolve_group_file(group, &format!("icons/{icon}/index.theme"), &[]) {
+        let base_ok = if !group.base_icon_theme.is_empty() {
+            let base_sys = PathBuf::from("/usr/share/icons").join(&group.base_icon_theme).join("index.theme");
+            let base_usr = home_data().join("icons").join(&group.base_icon_theme);
+            if base_sys.is_file() || base_usr.join("index.theme").is_file() {
+                true
+            } else if let Some(bsrc) = resolve_group_file(group, &format!("icons/{}/index.theme", group.base_icon_theme), &[]) {
+                copy_dir(bsrc.parent().unwrap(), &base_usr).is_ok()
+            } else {
+                true
+            }
+        } else {
+            true
+        };
+        copy_dir(src.parent().unwrap(), &usr).is_ok() && base_ok
     } else {
         false
     };
     if have_icon {
-        gio::Settings::new("org.gnome.desktop.interface").set_string("icon-theme", &icon).map_err(|e| e.to_string())?;
+        gio::Settings::new("org.gnome.desktop.interface")
+            .set_string("icon-theme", &icon)
+            .map_err(|e| e.to_string())?;
         done.push("icons".into());
     } else {
         skipped.push("icons".into());
     }
 
+    // GNOME accent color
+    if let Some(ac) = &clan.accent_color {
+        if set_gnome_accent(&ac.gnome) {
+            done.push("accent".into());
+        }
+    }
+
     // GTK palette (libadwaita named colors), light or dark to match the color scheme.
-    let variant = if is_dark() { "dark" } else { "light" };
-    match clan_file(&format!("palette/gtk/{id}-{variant}.css"), &[&format!("/usr/share/ammonite-cherokee/palette/gtk/{id}-{variant}.css")]) {
-        Some(p) => match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|c| write_clan_css(&c).map_err(|e| e.to_string())) {
+    let dark = is_dark();
+    let gtk_rel = if dark { &clan.gtk_dark } else { &clan.gtk_light };
+    let variant = if dark { "dark" } else { "light" };
+    let gtk_extra = [PathBuf::from(format!(
+        "/usr/share/ammonite-{}/palette/gtk/{}-{variant}.css",
+        group.id, clan.id
+    ))];
+    match resolve_group_file(group, gtk_rel, &gtk_extra) {
+        Some(p) => match std::fs::read_to_string(&p)
+            .map_err(|e| e.to_string())
+            .and_then(|c| write_clan_css(&c).map_err(|e| e.to_string()))
+        {
             Ok(()) => done.push("GTK palette".into()),
             Err(e) => return Err(format!("Could not write GTK palette: {e}")),
         },
         None => skipped.push("GTK palette".into()),
     }
 
-    // Ptyxis palette: make sure the .palette file is in the user's palette folder.
+    // Ptyxis palette: install .palette file into user's palette folder and select by Name=.
     let pal_dir = home_data().join("org.gnome.Ptyxis/palettes");
-    let pal_name = format!("Cherokee-{id}.palette");
-    let pal_ok = pal_dir.join(&pal_name).is_file()
-        || clan_file(&format!("palette/ptyxis/{pal_name}"), &[&format!("/etc/skel/.local/share/org.gnome.Ptyxis/palettes/{pal_name}")])
-            .map(|src| std::fs::create_dir_all(&pal_dir).and_then(|_| std::fs::copy(&src, pal_dir.join(&pal_name))).is_ok())
-            .unwrap_or(false);
-    if pal_ok && set_ptyxis_palette(&ptyxis_palette_name(id)) {
+    let pal_file_name = Path::new(&clan.ptyxis_palette)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| format!("{}-{}.palette", group.name, clan.id));
+    let pal_extra = [PathBuf::from(format!(
+        "/etc/skel/.local/share/org.gnome.Ptyxis/palettes/{pal_file_name}"
+    ))];
+    let pal_src = resolve_group_file(group, &clan.ptyxis_palette, &pal_extra);
+    let pal_dst = pal_dir.join(&pal_file_name);
+    let pal_ok = if pal_dst.is_file() {
+        true
+    } else if let Some(src) = &pal_src {
+        std::fs::create_dir_all(&pal_dir)
+            .and_then(|_| std::fs::copy(src, &pal_dst))
+            .is_ok()
+    } else {
+        false
+    };
+    let pal_name = ptyxis_palette_name(group, clan, if pal_dst.is_file() { Some(pal_dst.as_path()) } else { pal_src.as_deref() });
+    if pal_ok && set_ptyxis_palette(&pal_name) {
         done.push("Ptyxis palette".into());
     } else {
         skipped.push("Ptyxis palette".into());
     }
     gio::Settings::sync();
 
-    let mut msg = format!("{name} Clan applied: {}", done.join(", "));
+    let mut msg = format!("{} · {} applied: {}", group.name, clan.name, done.join(", "));
     if !skipped.is_empty() {
         msg.push_str(&format!(" (not available: {})", skipped.join(", ")));
     }
@@ -282,100 +605,195 @@ struct Item {
 struct Page {
     toast: Toast,
     assets: Assets,
+    groups: Vec<ThemeGroup>,
+    active_group_idx: RefCell<usize>,
+    selected_clan_id: RefCell<String>,
+    group_desc: gtk::Label,
+    clan_flow: gtk::FlowBox,
+    clan_status: gtk::Label,
     flow: gtk::FlowBox,
     items: RefCell<Vec<Item>>,
-    clan_status: gtk::Label,
-    clan_buttons: Vec<(&'static str, gtk::ToggleButton)>,
 }
 
 impl Page {
+    fn active_group(&self) -> &ThemeGroup {
+        let idx = *self.active_group_idx.borrow();
+        &self.groups[idx.min(self.groups.len().saturating_sub(1))]
+    }
+
+    fn rebuild_clans(self: &Rc<Self>) {
+        while let Some(c) = self.clan_flow.first_child() {
+            self.clan_flow.remove(&c);
+        }
+        let g = self.active_group();
+        self.group_desc.set_text(&g.description);
+
+        let cur_sel = self.selected_clan_id.borrow().clone();
+        let target_id = if g.clans.iter().any(|c| c.id == cur_sel) {
+            cur_sel
+        } else {
+            g.default_clan
+                .clone()
+                .filter(|d| g.clans.iter().any(|c| &c.id == d))
+                .or_else(|| g.clans.first().map(|c| c.id.clone()))
+                .unwrap_or_default()
+        };
+        *self.selected_clan_id.borrow_mut() = target_id.clone();
+
+        let mut leader: Option<gtk::ToggleButton> = None;
+        for c in &g.clans {
+            let tb = gtk::ToggleButton::new();
+            tb.add_css_class("clan-card");
+            if let Some(l) = &leader {
+                tb.set_group(Some(l));
+            } else {
+                leader = Some(tb.clone());
+            }
+
+            let vbox = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            let title_lbl = gtk::Label::new(None);
+            title_lbl.set_xalign(0.0);
+            let esc_name = glib::markup_escape_text(&c.name);
+            if let Some(hex) = c.swatch_hex() {
+                title_lbl.set_markup(&format!(
+                    "<span foreground="{hex}">●</span> <b>{esc_name}</b>"
+                ));
+            } else {
+                title_lbl.set_markup(&format!("<b>{esc_name}</b>"));
+            }
+            vbox.append(&title_lbl);
+
+            let role_text = c.short_role();
+            if !role_text.is_empty() {
+                let role_lbl = gtk::Label::new(Some(role_text));
+                role_lbl.set_xalign(0.0);
+                role_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                role_lbl.add_css_class("clan-role");
+                vbox.append(&role_lbl);
+            }
+            tb.set_child(Some(&vbox));
+
+            let mut tip = if !c.role.is_empty() {
+                format!("{} — {}", c.name, c.role)
+            } else {
+                c.name.clone()
+            };
+            if let Some(desc) = &c.description {
+                if !desc.is_empty() {
+                    tip.push('
+');
+                    tip.push_str(desc);
+                }
+            }
+            tb.set_tooltip_text(Some(&tip));
+            tb.set_active(c.id == target_id);
+
+            let st = self.clone();
+            let cid = c.id.clone();
+            tb.connect_toggled(move |b| {
+                if b.is_active() {
+                    *st.selected_clan_id.borrow_mut() = cid.clone();
+                    st.update_clan_status();
+                }
+            });
+            self.clan_flow.insert(&tb, -1);
+        }
+        self.update_clan_status();
+    }
+
+    fn update_clan_status(&self) {
+        let g = self.active_group();
+        let sel = self.selected_clan_id.borrow().clone();
+        let active = current_clan(&self.groups);
+        let active_txt = active.and_then(|(gid, cid)| {
+            let ag = self.groups.iter().find(|x| x.id == gid)?;
+            let ac = ag.clans.iter().find(|x| x.id == cid)?;
+            Some(format!("{} · {}", ag.name, ac.name))
+        });
+        let sel_txt = g
+            .clans
+            .iter()
+            .find(|c| c.id == sel)
+            .map(|c| {
+                if !c.short_role().is_empty() {
+                    format!("{} · {} — {}", g.name, c.name, c.short_role())
+                } else {
+                    format!("{} · {}", g.name, c.name)
+                }
+            })
+            .unwrap_or_default();
+
+        match active_txt {
+            Some(a) => self.clan_status.set_text(&format!("Active: {a}   |   Selected: {sel_txt}")),
+            None => self.clan_status.set_text(&format!("Selected: {sel_txt}")),
+        }
+    }
+
     fn refresh_marks(&self) {
         let (l, d) = current_paths();
         for it in self.items.borrow().iter() {
-            let p = match &it.src {
-                Src::File(p) => p.clone(),
-                Src::Bundled(n, _) => user_bg_dir().join("ammonite").join(Path::new(n).file_name().unwrap_or_default()),
+            let on = match &it.src {
+                Src::File(p) => l.as_deref().is_some_and(|c| same(c, p)) || d.as_deref().is_some_and(|c| same(c, p)),
+                Src::Bundled(name, _) => {
+                    let dst = user_bg_dir().join(Path::new(name).file_name().unwrap_or_default());
+                    l.as_deref().is_some_and(|c| same(c, &dst)) || d.as_deref().is_some_and(|c| same(c, &dst))
+                }
             };
-            let cur = l.as_deref().map(|x| same(x, &p)).unwrap_or(false) || d.as_deref().map(|x| same(x, &p)).unwrap_or(false);
-            if cur {
+            if on {
                 it.button.add_css_class("wp-current");
             } else {
                 it.button.remove_css_class("wp-current");
             }
         }
-        let active = current_clan();
-        for (id, b) in &self.clan_buttons {
-            if active == Some(*id) {
-                b.add_css_class("suggested-action");
-            } else {
-                b.remove_css_class("suggested-action");
-            }
-        }
-        self.clan_status.set_text(&match active {
-            Some(id) => format!("Current clan: {} Clan", CLANS.iter().find(|c| c.0 == id).map(|c| c.1).unwrap_or(id)),
-            None => "Current clan: none (wallpaper and Ptyxis palette do not match a clan)".to_string(),
-        });
+        self.update_clan_status();
     }
 
     fn add_item(self: &Rc<Self>, src: Src, label: String, thumb: &Path) {
         let pic = gtk::Picture::for_filename(thumb);
         pic.set_content_fit(gtk::ContentFit::Cover);
-        pic.set_can_shrink(true);
-        pic.set_size_request(176, 99);
-        let bx = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        bx.append(&pic);
-        let l = gtk::Label::new(Some(&label));
-        l.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        l.set_max_width_chars(20);
-        l.add_css_class("caption");
-        bx.append(&l);
-        let b = gtk::Button::builder().child(&bx).tooltip_text(&label).build();
-        b.add_css_class("wp-thumb");
+        pic.set_size_request(160, 100);
+        let btn = gtk::Button::builder().child(&pic).tooltip_text(&label).build();
+        btn.add_css_class("wp-thumb");
         let idx = self.items.borrow().len();
-        let me = self.clone();
-        b.connect_clicked(move |_| me.apply_item(idx));
-        self.flow.insert(&b, -1);
-        self.items.borrow_mut().push(Item { src, label, button: b });
-    }
-
-    fn apply_item(&self, idx: usize) {
-        let items = self.items.borrow();
-        let Some(it) = items.get(idx) else { return };
-        let path = match &it.src {
-            Src::File(p) => p.clone(),
-            Src::Bundled(n, data) => {
-                let dir = user_bg_dir().join("ammonite");
-                let dst = dir.join(Path::new(n).file_name().unwrap_or_default());
-                if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&dst, data)) {
-                    (self.toast)(&format!("Could not save bundled wallpaper: {e}"));
-                    return;
+        let st = self.clone();
+        btn.connect_clicked(move |_| {
+            let items = st.items.borrow();
+            let Some(it) = items.get(idx) else { return };
+            let target = match &it.src {
+                Src::File(p) => Ok(p.clone()),
+                Src::Bundled(name, data) => {
+                    let dir = user_bg_dir();
+                    let dst = dir.join(Path::new(name).file_name().unwrap_or_default());
+                    std::fs::create_dir_all(&dir)
+                        .and_then(|_| std::fs::write(&dst, data))
+                        .map(|_| dst)
+                        .map_err(|e| format!("Could not save wallpaper: {e}"))
                 }
-                dst
+            };
+            match target.and_then(|p| set_background(&p, &p).map(|_| p)) {
+                Ok(p) => (st.toast)(&format!("Wallpaper: {}", it_label(&p))),
+                Err(e) => (st.toast)(&e),
             }
-        };
-        drop(items);
-        match set_background(&path, &path) {
-            Ok(()) => (self.toast)(&format!("Wallpaper: {}", it_label(&path))),
-            Err(e) => (self.toast)(&format!("Could not set wallpaper: {e}")),
-        }
-        self.refresh_marks();
+            drop(items);
+            st.refresh_marks();
+        });
+        self.flow.insert(&btn, -1);
+        self.items.borrow_mut().push(Item { src, label, button: btn });
     }
 
     fn populate(self: &Rc<Self>) {
-        // Remove old children, then rebuild (only on page build or after adding a custom file).
         while let Some(c) = self.flow.first_child() {
             self.flow.remove(&c);
         }
         self.items.borrow_mut().clear();
-        let mut files = vec![];
-        scan(Path::new("/usr/share/backgrounds"), 3, &mut files);
-        scan(&user_bg_dir(), 3, &mut files);
-        // Seven Clans wallpapers shipped with ammonite-chrome, if not installed system-wide.
-        if !Path::new("/usr/share/backgrounds/ammonite-cherokee").is_dir() {
-            if let Some(w) = clan_wallpaper("wolf", false) {
-                scan(w.parent().unwrap(), 0, &mut files);
-            }
+
+        let mut files: Vec<PathBuf> = vec![];
+        scan(&user_bg_dir(), 2, &mut files);
+        for g in &self.groups {
+            scan(&g.root_dir.join("wallpapers"), 1, &mut files);
         }
+        scan(Path::new("/usr/share/backgrounds"), 3, &mut files);
+
         let mut seen: Vec<PathBuf> = vec![];
         for p in files {
             if seen.iter().any(|s| same(s, &p)) {
@@ -389,9 +807,13 @@ impl Page {
             if !name.starts_with("assets/wallpapers/") || !is_image(Path::new(&name)) {
                 continue;
             }
-            let label = format!("{} (theme)", Path::new(&name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
-            // Thumbnail from a temp copy in the user cache.
-            let tmp = glib::user_cache_dir().join("ammonite-chrome/theme-wallpapers").join(Path::new(&name).file_name().unwrap_or_default());
+            let label = format!(
+                "{} (theme)",
+                Path::new(&name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
+            );
+            let tmp = glib::user_cache_dir()
+                .join("ammonite-chrome/theme-wallpapers")
+                .join(Path::new(&name).file_name().unwrap_or_default());
             let _ = std::fs::create_dir_all(tmp.parent().unwrap()).and_then(|_| std::fs::write(&tmp, &data));
             self.add_item(Src::Bundled(name, data), label, &tmp);
         }
@@ -403,7 +825,7 @@ fn it_label(p: &Path) -> String {
     p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
 }
 
-fn group(title: &str, desc: &str) -> adw::PreferencesGroup {
+fn group_box(title: &str, desc: &str) -> adw::PreferencesGroup {
     adw::PreferencesGroup::builder().title(title).description(desc).build()
 }
 
@@ -418,39 +840,69 @@ pub fn page(
         gtk::style_context_add_provider_for_display(&d, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
     }
     let page = adw::PreferencesPage::new();
+    let groups = discover_theme_groups();
 
-    // --- Seven Clans ---
-    let clan_status = gtk::Label::new(None);
-    clan_status.set_xalign(0.0);
-    let cg = group("Cherokee Seven Clans", "Pick a clan and press Apply Clan: sets the clan's light and dark wallpapers, icon theme, GTK palette and Ptyxis palette.");
-    let cbox = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    let flow = gtk::FlowBox::new();
-    flow.set_selection_mode(gtk::SelectionMode::None);
-    flow.set_max_children_per_line(7);
-    flow.set_min_children_per_line(2);
-    flow.set_column_spacing(6);
-    flow.set_row_spacing(6);
-    flow.set_homogeneous(true);
-    let mut clan_buttons = vec![];
-    let preselect = current_clan().unwrap_or("wildpotato");
-    let mut leader: Option<gtk::ToggleButton> = None;
-    for (id, name, _) in CLANS {
-        let tb = gtk::ToggleButton::with_label(&format!("{name} Clan"));
-        if let Some(l) = &leader {
+    // Pick initial group & clan from current desktop state (defaulting to Cherokee / Wild Potato).
+    let (init_g_idx, init_c_id) = match current_clan(&groups) {
+        Some((gid, cid)) => {
+            let idx = groups.iter().position(|g| g.id == gid).unwrap_or(0);
+            (idx, cid)
+        }
+        None => {
+            let cid = groups
+                .first()
+                .and_then(|g| g.default_clan.clone().or_else(|| g.clans.first().map(|c| c.id.clone())))
+                .unwrap_or_else(|| "wildpotato".into());
+            (0, cid)
+        }
+    };
+
+    // --- Theme Groups & Clans ---
+    let cg = group_box(
+        "Theme Groups & Clans",
+        "Choose a top-level Theme Group and one of its Clans, then press Apply Clan to set light/dark wallpapers, icon theme, GNOME accent color, GTK palette, and Ptyxis terminal palette.",
+    );
+    let cbox = gtk::Box::new(gtk::Orientation::Vertical, 10);
+
+    // Top-level Theme Group switcher row
+    let group_bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    group_bar.add_css_class("linked");
+    let mut group_buttons: Vec<(usize, gtk::ToggleButton)> = vec![];
+    let mut g_leader: Option<gtk::ToggleButton> = None;
+    for (idx, g) in groups.iter().enumerate() {
+        let tb = gtk::ToggleButton::with_label(&format!("{} ({})", g.name, g.clans.len()));
+        if let Some(l) = &g_leader {
             tb.set_group(Some(l));
         } else {
-            leader = Some(tb.clone());
+            g_leader = Some(tb.clone());
         }
-        tb.set_active(*id == preselect);
-        if let Some(w) = clan_wallpaper(id, is_dark()) {
-            tb.set_tooltip_text(Some(&w.to_string_lossy()));
-        }
-        flow.insert(&tb, -1);
-        clan_buttons.push((*id, tb));
+        tb.set_active(idx == init_g_idx);
+        tb.set_tooltip_text(Some(&g.title));
+        group_bar.append(&tb);
+        group_buttons.push((idx, tb));
     }
-    cbox.append(&flow);
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    cbox.append(&group_bar);
+
+    let group_desc = gtk::Label::new(None);
+    group_desc.set_xalign(0.0);
+    group_desc.set_wrap(true);
+    group_desc.add_css_class("dim-label");
+    cbox.append(&group_desc);
+
+    let clan_flow = gtk::FlowBox::new();
+    clan_flow.set_selection_mode(gtk::SelectionMode::None);
+    clan_flow.set_max_children_per_line(4);
+    clan_flow.set_min_children_per_line(2);
+    clan_flow.set_column_spacing(6);
+    clan_flow.set_row_spacing(6);
+    clan_flow.set_homogeneous(true);
+    cbox.append(&clan_flow);
+
+    let clan_status = gtk::Label::new(None);
+    clan_status.set_xalign(0.0);
+    clan_status.set_ellipsize(gtk::pango::EllipsizeMode::End);
     clan_status.set_hexpand(true);
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     row.append(&clan_status);
     let apply = gtk::Button::with_label("Apply Clan");
     apply.add_css_class("suggested-action");
@@ -460,7 +912,7 @@ pub fn page(
     page.add(&cg);
 
     // --- Wallpapers ---
-    let wg = group("Wallpapers", "Click a wallpaper to use it for both light and dark style. The current one is outlined.");
+    let wg = group_box("Wallpapers", "Click a wallpaper to use it for both light and dark style. The current one is outlined.");
     let wflow = gtk::FlowBox::new();
     wflow.set_selection_mode(gtk::SelectionMode::None);
     wflow.set_max_children_per_line(4);
@@ -477,18 +929,36 @@ pub fn page(
     let st = Rc::new(Page {
         toast: Rc::new(toast),
         assets: Rc::new(assets),
+        groups,
+        active_group_idx: RefCell::new(init_g_idx),
+        selected_clan_id: RefCell::new(init_c_id),
+        group_desc,
+        clan_flow,
+        clan_status,
         flow: wflow,
         items: RefCell::new(vec![]),
-        clan_status,
-        clan_buttons,
     });
+
+    for (idx, tb) in group_buttons {
+        let st = st.clone();
+        tb.connect_toggled(move |b| {
+            if b.is_active() {
+                *st.active_group_idx.borrow_mut() = idx;
+                st.rebuild_clans();
+            }
+        });
+    }
+
+    st.rebuild_clans();
     st.populate();
 
     {
         let st = st.clone();
         apply.connect_clicked(move |_| {
-            let Some((id, _)) = st.clan_buttons.iter().find(|(_, b)| b.is_active()) else { return };
-            match apply_clan(id) {
+            let g = st.active_group();
+            let sel = st.selected_clan_id.borrow().clone();
+            let Some(c) = g.clans.iter().find(|x| x.id == sel) else { return };
+            match apply_clan_def(g, c) {
                 Ok(m) => (st.toast)(&m),
                 Err(e) => (st.toast)(&e),
             }
@@ -551,4 +1021,42 @@ pub fn page(
         bg().connect_changed(Some("picture-uri"), move |_, _| st.refresh_marks());
     }
     page.upcast()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_ptyxis_palette_name() {
+        assert_eq!(
+            parse_ptyxis_palette_name("[Palette]
+Name=UNIX AT&T
+[Light]
+"),
+            Some("UNIX AT&T".to_string())
+        );
+        assert_eq!(
+            parse_ptyxis_palette_name("[Palette]
+Name=Cherokee Wild Potato Clan
+"),
+            Some("Cherokee Wild Potato Clan".to_string())
+        );
+    }
+
+    #[test]
+    fn validates_gnome_accents() {
+        assert!(is_valid_gnome_accent("green"));
+        assert!(is_valid_gnome_accent("slate"));
+        assert!(!is_valid_gnome_accent("neon"));
+    }
+
+    #[test]
+    fn loads_cherokee_manifest_from_repo() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/clans");
+        let grp = load_group_from_dir(&dir).expect("cherokee group.json should parse");
+        assert_eq!(grp.id, "cherokee");
+        assert_eq!(grp.clans.len(), 7);
+        assert_eq!(grp.default_clan.as_deref(), Some("wildpotato"));
+    }
 }
